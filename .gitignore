@@ -1,19 +1,31 @@
 # Build outputs & Gradle
 .gradle/
+.kotlin/
 build/
 */build/
 captures/
 .cxx/
+*/.cxx/
+dist/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.hprof
+*.log
 
 # Local SDK & signing secrets (NEVER commit)
 local.properties
 keystore.properties
+.env
+.env.*
 *.jks
 *.keystore
 *.p12
 *.pem
+*.key
 
-# IDE
+# IDE & OS
 .idea/
 *.iml
 .DS_Store
