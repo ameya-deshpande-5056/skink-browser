@@ -102,7 +102,8 @@ data class BrowserUiState(
     val findMatchCount: Int = 0,
     val findCurrentIndex: Int = 0,
     val toastMessage: String? = null,
-    val focusAddressBar: Boolean = false
+    val focusAddressBar: Boolean = false,
+    val pendingExternalLink: String? = null
 )
 
 class TabManager(
@@ -117,7 +118,8 @@ class TabManager(
     private val onRequestFileUpload: ((Array<String>?, Boolean, (Array<Uri>?) -> Unit) -> Unit),
     private val onRequestAndroidPermissions: ((Array<String>, (Boolean) -> Unit) -> Unit),
     private val onRuntimeSettingsChanged: ((BrowserSettings) -> Unit),
-    private val onSessionCreated: (GeckoSession) -> Unit = {}
+    private val onSessionCreated: (GeckoSession) -> Unit = {},
+    private val onOpenExternalLink: ((String) -> Unit) = {}
 ) {
     private val sessions = mutableMapOf<String, GeckoSession>()
     private val savedSessionStates = mutableMapOf<String, String>()
@@ -346,6 +348,17 @@ class TabManager(
                     uri.path?.endsWith(".xpi", ignoreCase = true) == true
                 ) {
                     onInstallXpiUrl(uri)
+                    return GeckoResult.fromValue(AllowOrDeny.DENY)
+                }
+                val scheme = uri.scheme?.lowercase()
+                if (scheme == "magnet") {
+                    onExternalMagnet(request.uri, isPrivate)
+                    return GeckoResult.fromValue(AllowOrDeny.DENY)
+                }
+                if (scheme != null && scheme !in INTERNAL_SCHEMES) {
+                    if (isAllowedExternalScheme(scheme)) {
+                        _state.update { it.copy(pendingExternalLink = request.uri) }
+                    }
                     return GeckoResult.fromValue(AllowOrDeny.DENY)
                 }
                 return GeckoResult.fromValue(AllowOrDeny.ALLOW)
@@ -619,6 +632,22 @@ class TabManager(
             }
     }
 
+    fun respondExternalLink(allow: Boolean) {
+        val link = _state.value.pendingExternalLink ?: return
+        _state.update { it.copy(pendingExternalLink = null) }
+        if (allow) onOpenExternalLink(link)
+    }
+
+    fun requestExternalLink(uri: String) {
+        if (isAllowedExternalScheme(Uri.parse(uri).scheme?.lowercase().orEmpty())) {
+            _state.update { it.copy(pendingExternalLink = uri) }
+        }
+    }
+
+    fun handleMagnet(url: String, isPrivate: Boolean = false) {
+        if (url.startsWith("magnet:?", ignoreCase = true)) onExternalMagnet(url, isPrivate)
+    }
+
     fun requestAddressBarFocus() {
         _state.update { it.copy(focusAddressBar = true) }
     }
@@ -755,7 +784,7 @@ class TabManager(
             scope.launch(Dispatchers.IO) {
                 runCatching {
                     http.newCall(Request.Builder().url(tab.url).build()).execute().use { resp ->
-                        resp.body?.string()?.let { html ->
+                        resp.body.string().let { html ->
                             File(storage.offlineDir, offlineFile).writeText(html)
                         }
                     }
@@ -850,6 +879,28 @@ class TabManager(
         _state.update { it.copy(history = emptyList()) }
     }
 
+    fun reloadStateFromStorage() {
+        val loaded = _state.value.copy(
+            bookmarks = storage.loadBookmarks(),
+            history = storage.loadHistory(),
+            readingList = storage.loadReadingList(),
+            siteSettings = storage.loadSiteSettings(),
+            settings = storage.loadSettings(),
+            vault = vault.load()
+        )
+        _state.value = loaded
+        sessions.values.forEach { it.settings.useTrackingProtection = loaded.settings.trackingProtectionEnabled }
+        onRuntimeSettingsChanged(loaded.settings)
+    }
+
+    fun exportAllStateJson(): String = storage.exportAllStateJson()
+
+    fun importAllStateJson(raw: String): Boolean = runCatching {
+        storage.importAllStateJson(raw)
+        reloadStateFromStorage()
+        true
+    }.getOrDefault(false)
+
     fun updateSettings(transform: (BrowserSettings) -> BrowserSettings) {
         val updated = transform(_state.value.settings)
         storage.saveSettings(updated)
@@ -940,6 +991,15 @@ class TabManager(
     }
 
     companion object {
+        private val INTERNAL_SCHEMES = setOf(
+            "http", "https", "about", "data", "blob", "file", "resource", "moz-extension", "javascript", "view-source", "jar"
+        )
+        private val ALLOWED_EXTERNAL_SCHEMES = setOf(
+            "mailto", "tel", "sms", "smsto", "geo", "market", "intent", "whatsapp", "tg", "signal", "magnet"
+        )
+
+        fun isAllowedExternalScheme(scheme: String): Boolean = scheme.lowercase() in ALLOWED_EXTERNAL_SCHEMES
+
         fun resolveInputToUrl(input: String, searchTemplate: String): String {
             val trimmed = input.trim()
             if (trimmed.startsWith("http://") || trimmed.startsWith("https://") || trimmed.startsWith("about:")) {

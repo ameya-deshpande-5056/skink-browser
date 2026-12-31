@@ -1,6 +1,7 @@
 package org.skink.browser
 
 import android.app.PictureInPictureParams
+import android.app.SearchManager
 import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -197,7 +198,8 @@ class MainActivity : FragmentActivity() {
             onRuntimeSettingsChanged = { settings -> app.applyRuntimeSettings(settings) },
             onSessionCreated = { session ->
                 extMgr?.bindSessionDelegates(session)
-            }
+            },
+            onOpenExternalLink = { link -> openExternalLink(link) }
         )
 
         val mgr = ExtensionManager(
@@ -367,13 +369,58 @@ class MainActivity : FragmentActivity() {
     internal fun currentUiStateForTest() = tabManager.state.value
     internal fun openUrlForTest(url: String) = tabManager.newTab(url = url, isPrivate = false)
 
+    private fun openExternalLink(raw: String) {
+        val intent = runCatching {
+            if (raw.startsWith("intent:", ignoreCase = true)) {
+                Intent.parseUri(raw, Intent.URI_INTENT_SCHEME).apply {
+                    component = null
+                    selector = null
+                    addCategory(Intent.CATEGORY_BROWSABLE)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            } else {
+                Intent(Intent.ACTION_VIEW, Uri.parse(raw)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+        }.getOrNull()
+        if (intent == null) {
+            Toast.makeText(this, "No app can open this link", Toast.LENGTH_SHORT).show()
+            return
+        }
+        runCatching { startActivity(intent) }.onFailure {
+            Toast.makeText(this, "No app can open this link", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun handleIncomingIntent(intent: Intent?) {
         when (intent?.action) {
             Intent.ACTION_VIEW -> {
                 val uri = intent.data ?: return
                 val scheme = uri.scheme?.lowercase()
-                if ((scheme == "http" || scheme == "https") && !uri.toString().isNullOrBlank()) {
-                    tabManager.newTab(url = uri.toString(), isPrivate = false)
+                val raw = uri.toString()
+                when {
+                    scheme == "magnet" -> tabManager.handleMagnet(raw, isPrivate = false)
+                    (scheme == "http" || scheme == "https") && raw.isNotBlank() -> {
+                        tabManager.newTab(url = raw, isPrivate = false)
+                    }
+                    scheme != null && TabManager.isAllowedExternalScheme(scheme) -> {
+                        tabManager.requestExternalLink(raw)
+                    }
+                }
+            }
+            Intent.ACTION_SEND -> {
+                val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+                if (text.isNotBlank()) {
+                    val template = tabManager.state.value.settings.searchEngineTemplate
+                    tabManager.newTab(url = TabManager.resolveInputToUrl(text.lineSequence().first(), template), isPrivate = false)
+                }
+            }
+            Intent.ACTION_WEB_SEARCH -> {
+                val query = intent.getStringExtra(SearchManager.QUERY)?.trim().orEmpty()
+                if (query.isNotBlank()) {
+                    val template = tabManager.state.value.settings.searchEngineTemplate
+                    tabManager.newTab(url = TabManager.resolveInputToUrl(query, template), isPrivate = false)
                 }
             }
             SkinkWidgetProvider.ACTION_FOCUS_SEARCH -> {

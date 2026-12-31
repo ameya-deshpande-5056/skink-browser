@@ -104,7 +104,7 @@ class AppUpdater(
                 .build()
             val body = http.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@withContext UpdateCheckResult.Error("HTTP ${resp.code}")
-                resp.body?.string() ?: return@withContext UpdateCheckResult.Error("Empty response")
+                resp.body.string().ifEmpty { return@withContext UpdateCheckResult.Error("Empty response") }
             }
             val release = json.decodeFromString<GitHubRelease>(body)
             if (!isNewerVersion(release.tagName, BuildConfig.VERSION_NAME)) {
@@ -116,7 +116,7 @@ class AppUpdater(
                 ?: return@withContext UpdateCheckResult.Error("Release missing SHA256SUMS.txt")
             val sumsText = http.newCall(Request.Builder().url(sumsAsset.downloadUrl).build()).execute().use { r ->
                 if (!r.isSuccessful) return@withContext UpdateCheckResult.Error("Failed to fetch SHA256SUMS.txt")
-                r.body?.string().orEmpty()
+                r.body.string()
             }
             val sha = parseSha256Sums(sumsText, apk.name)
                 ?: return@withContext UpdateCheckResult.Error("Checksum missing for ${apk.name}")
@@ -143,7 +143,7 @@ class AppUpdater(
                 val apkFile = File(updatesDir, update.apkAsset.name)
                 http.newCall(Request.Builder().url(update.apkAsset.downloadUrl).build()).execute().use { resp ->
                     require(resp.isSuccessful) { "Download failed: HTTP ${resp.code}" }
-                    val stream = resp.body?.byteStream() ?: error("Empty download body")
+                    val stream = resp.body.byteStream()
                     apkFile.outputStream().use { out -> stream.copyTo(out) }
                 }
 

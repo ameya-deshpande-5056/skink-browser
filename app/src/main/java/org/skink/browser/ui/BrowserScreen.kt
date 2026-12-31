@@ -3,6 +3,8 @@ package org.skink.browser.ui
 import android.content.Intent
 import android.os.Environment
 import android.print.PrintManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -34,6 +36,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.Label
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bookmark
@@ -66,6 +69,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -95,6 +99,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -177,6 +182,70 @@ fun BrowserScreen(
     var tabSearchQuery by remember { mutableStateOf("") }
     var updateState by remember { mutableStateOf<UpdateCheckResult?>(null) }
     var updateInstalling by remember { mutableStateOf(false) }
+    var groupDialogTabId by remember { mutableStateOf<String?>(null) }
+    var groupInput by remember { mutableStateOf("") }
+    var showBackupDialog by remember { mutableStateOf(false) }
+    var backupPassphrase by remember { mutableStateOf("") }
+    var pendingBackupText by remember { mutableStateOf<String?>(null) }
+    var restorePassphrase by remember { mutableStateOf("") }
+
+    val exportBookmarksLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/html")) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(DataPortability.exportBookmarksHtml(tabManager.state.value.bookmarks).toByteArray(Charsets.UTF_8))
+            } ?: error("Cannot open file")
+        }.onSuccess { tabManager.showToast("Bookmarks exported") }
+            .onFailure { tabManager.showToast("Bookmark export failed") }
+    }
+    val exportPasswordsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(DataPortability.exportPasswordsCsv(tabManager.state.value.vault.credentials).toByteArray(Charsets.UTF_8))
+            } ?: error("Cannot open file")
+        }.onSuccess { tabManager.showToast("Passwords exported") }
+            .onFailure { tabManager.showToast("Password export failed") }
+    }
+    val importBookmarksLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: error("Cannot read file")
+            val items = DataPortability.importBookmarksHtml(text)
+            tabManager.importBookmarks(items)
+            items.size
+        }.onSuccess { count -> tabManager.showToast("Imported $count bookmarks") }
+            .onFailure { tabManager.showToast("Bookmark import failed") }
+    }
+    val importPasswordsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: error("Cannot read file")
+            val items = DataPortability.importPasswordsCsv(text)
+            tabManager.importCredentials(items)
+            items.size
+        }.onSuccess { count -> tabManager.showToast("Imported $count passwords") }
+            .onFailure { tabManager.showToast("Password import failed") }
+    }
+    val createBackupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            val bundle = DataPortability.encryptBackup(tabManager.exportAllStateJson(), backupPassphrase)
+            context.contentResolver.openOutputStream(uri)?.use { out -> out.write(bundle.toByteArray(Charsets.UTF_8)) }
+                ?: error("Cannot open file")
+        }.onSuccess {
+            backupPassphrase = ""
+            tabManager.showToast("Encrypted backup saved")
+        }.onFailure { tabManager.showToast("Backup failed") }
+    }
+    val openBackupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                ?: error("Cannot read file")
+        }.onSuccess { pendingBackupText = it }
+            .onFailure { tabManager.showToast("Cannot read backup file") }
+    }
 
     val isBookmarked = remember(uiState.bookmarks, activeTab?.url) {
         activeTab != null && uiState.bookmarks.any { it.url == activeTab.url }
@@ -770,6 +839,16 @@ fun BrowserScreen(
         )
     }
 
+    uiState.pendingExternalLink?.let { link ->
+        AlertDialog(
+            onDismissRequest = { tabManager.respondExternalLink(false) },
+            title = { Text("Open external app?") },
+            text = { Text("This link is not a web page: $link") },
+            confirmButton = { TextButton(onClick = { tabManager.respondExternalLink(true) }) { Text("Open") } },
+            dismissButton = { TextButton(onClick = { tabManager.respondExternalLink(false) }) { Text("Cancel") } }
+        )
+    }
+
     uiState.pendingPermission?.let { prompt ->
         AlertDialog(
             onDismissRequest = { prompt.onDecision(false) },
@@ -777,6 +856,107 @@ fun BrowserScreen(
             text = { Text(prompt.title) },
             confirmButton = { TextButton(onClick = { prompt.onDecision(true) }) { Text("Allow") } },
             dismissButton = { TextButton(onClick = { prompt.onDecision(false) }) { Text("Deny") } }
+        )
+    }
+
+    groupDialogTabId?.let { tabId ->
+        AlertDialog(
+            onDismissRequest = { groupDialogTabId = null },
+            title = { Text("Tab group") },
+            text = {
+                OutlinedTextField(
+                    value = groupInput,
+                    onValueChange = { groupInput = it },
+                    label = { Text("Group name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    tabManager.assignTabGroup(tabId, groupInput.trim().ifBlank { null })
+                    groupDialogTabId = null
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                Row {
+                    if (groupInput.isNotBlank()) {
+                        TextButton(onClick = {
+                            tabManager.assignTabGroup(tabId, null)
+                            groupInput = ""
+                            groupDialogTabId = null
+                        }) { Text("Remove") }
+                    }
+                    TextButton(onClick = { groupDialogTabId = null }) { Text("Cancel") }
+                }
+            }
+        )
+    }
+
+    if (showBackupDialog) {
+        AlertDialog(
+            onDismissRequest = { showBackupDialog = false },
+            title = { Text("Create encrypted backup") },
+            text = {
+                Column {
+                    Text("Choose a passphrase. You need it to restore this backup.", style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(SkinkSpacing.sm))
+                    OutlinedTextField(
+                        value = backupPassphrase,
+                        onValueChange = { backupPassphrase = it },
+                        label = { Text("Passphrase") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = backupPassphrase.length >= 8,
+                    onClick = {
+                        showBackupDialog = false
+                        createBackupLauncher.launch("skink_backup.txt")
+                    }
+                ) { Text("Create") }
+            },
+            dismissButton = { TextButton(onClick = { showBackupDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    pendingBackupText?.let { backupText ->
+        AlertDialog(
+            onDismissRequest = { pendingBackupText = null; restorePassphrase = "" },
+            title = { Text("Restore encrypted backup") },
+            text = {
+                Column {
+                    Text("Enter the backup passphrase.", style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(SkinkSpacing.sm))
+                    OutlinedTextField(
+                        value = restorePassphrase,
+                        onValueChange = { restorePassphrase = it },
+                        label = { Text("Passphrase") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = restorePassphrase.isNotBlank(),
+                    onClick = {
+                        val ok = runCatching {
+                            val plain = DataPortability.decryptBackup(backupText, restorePassphrase)
+                            tabManager.importAllStateJson(plain)
+                        }.getOrDefault(false)
+                        pendingBackupText = null
+                        restorePassphrase = ""
+                        tabManager.showToast(if (ok) "Backup restored" else "Restore failed: wrong passphrase or damaged file")
+                    }
+                ) { Text("Restore") }
+            },
+            dismissButton = { TextButton(onClick = { pendingBackupText = null; restorePassphrase = "" }) { Text("Cancel") } }
         )
     }
 
@@ -850,6 +1030,14 @@ fun BrowserScreen(
                                     Text("$grp${tab.title}", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(tab.url, style = MaterialTheme.typography.bodySmall, color = SkinkThemeTokens.semantic.mutedText, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
+                                SkinkTouchIconButton(
+                                    icon = Icons.AutoMirrored.Rounded.Label,
+                                    contentDescription = "Set group for ${tab.title}",
+                                    onClick = {
+                                        groupDialogTabId = tab.id
+                                        groupInput = tab.groupName.orEmpty()
+                                    }
+                                )
                                 SkinkTouchIconButton(
                                     icon = Icons.Rounded.Close,
                                     contentDescription = "Close ${tab.title}",
@@ -1054,7 +1242,7 @@ fun BrowserScreen(
 
                 ActiveSheet.PASSWORDS -> {
                     Column(modifier = Modifier.fillMaxWidth().padding(SkinkSpacing.lg).verticalScroll(rememberScrollState())) {
-                        Text("Passwords and autofill", style = MaterialTheme.typography.titleMedium)
+                        Text("Passwords, autofill and data", style = MaterialTheme.typography.titleMedium)
                         Spacer(Modifier.height(SkinkSpacing.xs))
                         Text(
                             "Passkeys are not working until Google approves ${BuildConfig.APPLICATION_ID} for privileged browser access.",
@@ -1070,16 +1258,39 @@ fun BrowserScreen(
                             }
                         }
                         Spacer(Modifier.height(SkinkSpacing.md))
-                        Button(
-                            onClick = {
-                                val html = DataPortability.exportBookmarksHtml(uiState.bookmarks)
-                                File(context.cacheDir, "skink_bookmarks.html").writeText(html)
-                                val csv = DataPortability.exportPasswordsCsv(uiState.vault.credentials)
-                                File(context.cacheDir, "skink_passwords.csv").writeText(csv)
-                                tabManager.showToast("Exported bookmarks and passwords")
-                            },
-                            modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
-                        ) { Text("Export bookmarks and passwords") }
+                        Text("Bookmarks and passwords", style = MaterialTheme.typography.titleSmall)
+                        Spacer(Modifier.height(SkinkSpacing.xs))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(SkinkSpacing.sm)) {
+                            OutlinedButton(
+                                onClick = { exportBookmarksLauncher.launch("skink_bookmarks.html") },
+                                modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                            ) { Text("Export bookmarks") }
+                            OutlinedButton(
+                                onClick = { importBookmarksLauncher.launch(arrayOf("text/html", "text/plain", "*/*")) },
+                                modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                            ) { Text("Import bookmarks") }
+                            OutlinedButton(
+                                onClick = { exportPasswordsLauncher.launch("skink_passwords.csv") },
+                                modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                            ) { Text("Export passwords") }
+                            OutlinedButton(
+                                onClick = { importPasswordsLauncher.launch(arrayOf("text/csv", "text/plain", "*/*")) },
+                                modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                            ) { Text("Import passwords") }
+                        }
+                        Spacer(Modifier.height(SkinkSpacing.md))
+                        Text("Encrypted local backup", style = MaterialTheme.typography.titleSmall)
+                        Spacer(Modifier.height(SkinkSpacing.xs))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(SkinkSpacing.sm)) {
+                            OutlinedButton(
+                                onClick = { showBackupDialog = true },
+                                modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                            ) { Text("Create backup") }
+                            OutlinedButton(
+                                onClick = { openBackupLauncher.launch(arrayOf("text/plain", "*/*")) },
+                                modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                            ) { Text("Restore backup") }
+                        }
                         Spacer(Modifier.height(SkinkSpacing.xl))
                     }
                 }

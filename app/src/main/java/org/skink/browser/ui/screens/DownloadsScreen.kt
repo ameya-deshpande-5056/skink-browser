@@ -56,6 +56,7 @@ import kotlinx.coroutines.launch
 import org.skink.browser.downloads.DownloadRecord
 import org.skink.browser.downloads.DownloadRequest
 import org.skink.browser.downloads.DownloadStatus
+import org.skink.browser.downloads.FileConflictPolicy
 import org.skink.browser.torrent.TorrentItemState
 import org.skink.browser.ui.components.SkinkFullScreenScaffold
 import org.skink.browser.ui.components.SkinkSectionHeader
@@ -222,7 +223,9 @@ fun DownloadsScreen(
                     items(filteredRecords, key = { "dl:${it.id}" }) { rec ->
                         val key = "dl:${rec.id}"
                         val isSelected = key in selectedIds
-                        val file = File(rec.targetPath)
+                        val isContentUri = rec.targetPath.startsWith("content://")
+                        val displayName = rec.displayName.ifBlank { if (isContentUri) "Downloaded file" else File(rec.targetPath).name }
+                        val fileExists = isContentUri || File(rec.targetPath).exists()
                         val progress = if (rec.totalBytes > 0) {
                             (rec.completedBytes.toFloat() / rec.totalBytes.toFloat()).coerceIn(0f, 1f)
                         } else 0f
@@ -253,7 +256,7 @@ fun DownloadsScreen(
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = file.name,
+                                        text = displayName,
                                         style = MaterialTheme.typography.titleSmall,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
@@ -270,26 +273,26 @@ fun DownloadsScreen(
                                         rec.status.isActive -> {
                                             SkinkTouchIconButton(
                                                 icon = Icons.Rounded.Pause,
-                                                contentDescription = "Pause ${file.name}",
+                                                contentDescription = "Pause $displayName",
                                                 onClick = { onPauseDownload(rec.id) }
                                             )
                                         }
                                         rec.status == DownloadStatus.PAUSED || rec.status == DownloadStatus.FAILED -> {
                                             SkinkTouchIconButton(
                                                 icon = Icons.Rounded.PlayArrow,
-                                                contentDescription = "Resume ${file.name}",
+                                                contentDescription = "Resume $displayName",
                                                 onClick = { onResumeDownload(rec) }
                                             )
                                         }
                                         else -> {
                                             SkinkTouchIconButton(
                                                 icon = Icons.Rounded.Close,
-                                                contentDescription = "Remove ${file.name}",
+                                                contentDescription = "Remove $displayName",
                                                 onClick = {
                                                     onRemoveDownload(rec.id, false)
                                                     scope.launch {
                                                         val res = snackbarHostState.showSnackbar(
-                                                            message = "Removed ${file.name}",
+                                                            message = "Removed $displayName",
                                                             actionLabel = "Undo"
                                                         )
                                                         if (res == SnackbarResult.ActionPerformed) {
@@ -326,10 +329,14 @@ fun DownloadsScreen(
                                     Spacer(Modifier.width(SkinkSpacing.xs))
                                     Text("Refresh link")
                                 }
-                            } else if (rec.status == DownloadStatus.COMPLETED && file.exists() && !selectionMode) {
+                            } else if (rec.status == DownloadStatus.COMPLETED && fileExists && !selectionMode) {
                                 TextButton(
                                     onClick = {
-                                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                                        val uri = if (isContentUri) {
+                                            android.net.Uri.parse(rec.targetPath)
+                                        } else {
+                                            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", File(rec.targetPath))
+                                        }
                                         val intent = Intent(Intent.ACTION_VIEW).apply {
                                             setDataAndType(uri, "*/*")
                                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -488,6 +495,10 @@ private fun AddDownloadScreen(
     var checksum by remember { mutableStateOf("") }
     var sequential by remember { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(showAdvancedInitially) }
+    var queueName by remember { mutableStateOf("Main") }
+    var priorityText by remember { mutableStateOf("0") }
+    var overwriteExisting by remember { mutableStateOf(false) }
+    var sessionLimitMib by remember { mutableStateOf("0") }
 
     SkinkFullScreenScaffold(
         title = "Add download",
@@ -556,6 +567,31 @@ private fun AddDownloadScreen(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                OutlinedTextField(
+                    value = queueName,
+                    onValueChange = { queueName = it },
+                    label = { Text("Queue name (default Main)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = priorityText,
+                    onValueChange = { priorityText = it.filter { ch -> ch.isDigit() || ch == '-' }.take(4) },
+                    label = { Text("Priority (-100 to 100)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = sessionLimitMib,
+                    onValueChange = { sessionLimitMib = it.filter(Char::isDigit) },
+                    label = { Text("Session data limit (MiB, 0 unlimited)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = overwriteExisting, onCheckedChange = { overwriteExisting = it })
+                    Text("Overwrite existing file", style = MaterialTheme.typography.bodyMedium)
+                }
             }
 
             Row(
@@ -574,7 +610,11 @@ private fun AddDownloadScreen(
                                     segments = segments.toIntOrNull()?.coerceIn(1, 32) ?: 8,
                                     speedLimitBytesPerSecond = (speedLimitKib.toLongOrNull() ?: 0L) * 1024L,
                                     proxyUrl = proxyUrl.trim(),
-                                    expectedChecksum = checksum.trim()
+                                    expectedChecksum = checksum.trim(),
+                                    queueName = queueName.trim().ifBlank { "Main" },
+                                    priority = priorityText.toIntOrNull()?.coerceIn(-100, 100) ?: 0,
+                                    fileConflictPolicy = if (overwriteExisting) FileConflictPolicy.OVERWRITE else FileConflictPolicy.AUTO_RENAME,
+                                    sessionDataLimitBytes = (sessionLimitMib.toLongOrNull() ?: 0L) * 1024L * 1024L
                                 )
                             )
                         }
