@@ -2,6 +2,7 @@
 
 **Last Updated:** 2026-12-31  
 **Current Phase:** Phases 0–4 + Material 3 UI & Screenshot Critique Complete  
+**Last Passing Commit:** `5620cc8` (all unit/screenshot tests, `lintDebug`, and single-ABI release builds passed)  
 **Last Passing Build:** `./gradlew --no-daemon testDebugUnitTest` & `lintDebug` & `assembleRelease -PsingleAbi=arm64-v8a` & `assembleRelease -PsingleAbi=armeabi-v7a`
 
 ## Done & Verified (Build / Unit Tests / Lint / Screenshots)
