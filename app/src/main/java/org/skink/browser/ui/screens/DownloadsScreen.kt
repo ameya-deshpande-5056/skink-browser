@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -56,6 +57,7 @@ import kotlinx.coroutines.launch
 import org.skink.browser.downloads.DownloadRecord
 import org.skink.browser.downloads.DownloadRequest
 import org.skink.browser.downloads.DownloadStatus
+import org.skink.browser.downloads.FileConflictPolicy
 import org.skink.browser.torrent.TorrentItemState
 import org.skink.browser.ui.components.SkinkFullScreenScaffold
 import org.skink.browser.ui.components.SkinkSectionHeader
@@ -86,7 +88,14 @@ fun DownloadsScreen(
     onResumeTorrent: (String) -> Unit,
     onRecheckTorrent: (String) -> Unit,
     onRemoveTorrent: (id: String, deleteFiles: Boolean) -> Unit,
-    onOpenSourcePage: (String) -> Unit
+    onOpenSourcePage: (String) -> Unit,
+    alternateSpeedLimitBps: Long = 0L,
+    onSetAlternateSpeedLimit: (Long) -> Unit = {},
+    queueNames: List<String> = listOf("Main"),
+    getQueueConcurrency: (String) -> Int = { 0 },
+    isQueueEnabled: (String) -> Boolean = { true },
+    onSetQueueConcurrency: (String, Int) -> Unit = { _, _ -> },
+    onSetQueueEnabled: (String, Boolean) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -98,6 +107,10 @@ fun DownloadsScreen(
     var showAdvancedAdd by remember { mutableStateOf(false) }
     var pendingMagnetConfirm by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var pendingDeleteConfirm by remember { mutableStateOf<List<String>?>(null) }
+    var showQueueDialog by remember { mutableStateOf(false) }
+    var showSpeedDialog by remember { mutableStateOf(false) }
+    var speedLimitInput by remember { mutableStateOf("") }
+    var queueEdits by remember { mutableStateOf<Map<String, Pair<Int, Boolean>>>(emptyMap()) }
 
     val selectionMode = selectedIds.isNotEmpty()
 
@@ -175,6 +188,22 @@ fun DownloadsScreen(
                     )
                 }
                 SkinkTouchIconButton(
+                    icon = Icons.Rounded.Speed,
+                    contentDescription = "Alternate speed limit",
+                    onClick = {
+                        speedLimitInput = if (alternateSpeedLimitBps > 0) (alternateSpeedLimitBps / 1024).toString() else ""
+                        showSpeedDialog = true
+                    }
+                )
+                SkinkTouchIconButton(
+                    icon = Icons.Rounded.Tune,
+                    contentDescription = "Manage queues",
+                    onClick = {
+                        queueEdits = queueNames.associateWith { name -> getQueueConcurrency(name) to isQueueEnabled(name) }
+                        showQueueDialog = true
+                    }
+                )
+                SkinkTouchIconButton(
                     icon = Icons.Rounded.Add,
                     contentDescription = "Add download",
                     onClick = { showAdvancedAdd = false; showAddScreen = true }
@@ -222,7 +251,9 @@ fun DownloadsScreen(
                     items(filteredRecords, key = { "dl:${it.id}" }) { rec ->
                         val key = "dl:${rec.id}"
                         val isSelected = key in selectedIds
-                        val file = File(rec.targetPath)
+                        val isContentUri = rec.targetPath.startsWith("content://")
+                        val displayName = rec.displayName.ifBlank { if (isContentUri) "Downloaded file" else File(rec.targetPath).name }
+                        val fileExists = isContentUri || File(rec.targetPath).exists()
                         val progress = if (rec.totalBytes > 0) {
                             (rec.completedBytes.toFloat() / rec.totalBytes.toFloat()).coerceIn(0f, 1f)
                         } else 0f
@@ -253,7 +284,7 @@ fun DownloadsScreen(
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = file.name,
+                                        text = displayName,
                                         style = MaterialTheme.typography.titleSmall,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
@@ -270,26 +301,26 @@ fun DownloadsScreen(
                                         rec.status.isActive -> {
                                             SkinkTouchIconButton(
                                                 icon = Icons.Rounded.Pause,
-                                                contentDescription = "Pause ${file.name}",
+                                                contentDescription = "Pause $displayName",
                                                 onClick = { onPauseDownload(rec.id) }
                                             )
                                         }
                                         rec.status == DownloadStatus.PAUSED || rec.status == DownloadStatus.FAILED -> {
                                             SkinkTouchIconButton(
                                                 icon = Icons.Rounded.PlayArrow,
-                                                contentDescription = "Resume ${file.name}",
+                                                contentDescription = "Resume $displayName",
                                                 onClick = { onResumeDownload(rec) }
                                             )
                                         }
                                         else -> {
                                             SkinkTouchIconButton(
                                                 icon = Icons.Rounded.Close,
-                                                contentDescription = "Remove ${file.name}",
+                                                contentDescription = "Remove $displayName",
                                                 onClick = {
                                                     onRemoveDownload(rec.id, false)
                                                     scope.launch {
                                                         val res = snackbarHostState.showSnackbar(
-                                                            message = "Removed ${file.name}",
+                                                            message = "Removed $displayName",
                                                             actionLabel = "Undo"
                                                         )
                                                         if (res == SnackbarResult.ActionPerformed) {
@@ -326,15 +357,21 @@ fun DownloadsScreen(
                                     Spacer(Modifier.width(SkinkSpacing.xs))
                                     Text("Refresh link")
                                 }
-                            } else if (rec.status == DownloadStatus.COMPLETED && file.exists() && !selectionMode) {
+                            } else if (rec.status == DownloadStatus.COMPLETED && fileExists && !selectionMode) {
                                 TextButton(
                                     onClick = {
-                                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                                        val intent = Intent(Intent.ACTION_VIEW).apply {
-                                            setDataAndType(uri, "*/*")
-                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        runCatching {
+                                            val uri = if (isContentUri) {
+                                                android.net.Uri.parse(rec.targetPath)
+                                            } else {
+                                                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", File(rec.targetPath))
+                                            }
+                                            val intent = Intent(Intent.ACTION_VIEW).apply {
+                                                setDataAndType(uri, "*/*")
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            context.startActivity(Intent.createChooser(intent, "Open with"))
                                         }
-                                        runCatching { context.startActivity(Intent.createChooser(intent, "Open with")) }
                                     },
                                     modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
                                 ) {
@@ -471,6 +508,123 @@ fun DownloadsScreen(
             }
         )
     }
+
+    if (showSpeedDialog) {
+        AlertDialog(
+            onDismissRequest = { showSpeedDialog = false },
+            title = { Text("Alternate speed limit") },
+            text = {
+                Column {
+                    Text("Total download speed limit in KiB/s. Empty or 0 turns it off.", style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(SkinkSpacing.sm))
+                    OutlinedTextField(
+                        value = speedLimitInput,
+                        onValueChange = { speedLimitInput = it.filter(Char::isDigit) },
+                        label = { Text("Limit (KiB/s)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onSetAlternateSpeedLimit((speedLimitInput.toLongOrNull() ?: 0L) * 1024L)
+                    showSpeedDialog = false
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { showSpeedDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showQueueDialog) {
+        AlertDialog(
+            onDismissRequest = { showQueueDialog = false },
+            title = { Text("Download queues") },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    queueNames.forEach { name ->
+                        val edit = queueEdits[name] ?: (0 to true)
+                        Text(name, style = MaterialTheme.typography.titleSmall)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(
+                                value = if (edit.first == 0) "" else edit.first.toString(),
+                                onValueChange = { v ->
+                                    val parsed = v.filter(Char::isDigit).toIntOrNull()?.coerceIn(0, 64) ?: 0
+                                    queueEdits = queueEdits + (name to (parsed to edit.second))
+                                },
+                                label = { Text("Max active (0 unlimited)") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Checkbox(
+                                checked = edit.second,
+                                onCheckedChange = { checked -> queueEdits = queueEdits + (name to (edit.first to checked)) }
+                            )
+                            Text("Enabled", style = MaterialTheme.typography.bodySmall)
+                        }
+                        Spacer(Modifier.height(SkinkSpacing.sm))
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    queueEdits.forEach { (name, edit) ->
+                        onSetQueueConcurrency(name, edit.first)
+                        onSetQueueEnabled(name, edit.second)
+                    }
+                    showQueueDialog = false
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { showQueueDialog = false }) { Text("Cancel") } }
+        )
+    }
+}
+
+@Composable
+fun TorrentFileSelectionDialog(
+    fileName: String,
+    files: List<org.skink.browser.torrent.TorrentFileEntry>,
+    onDismiss: () -> Unit,
+    onConfirm: (Set<Int>) -> Unit
+) {
+    var selected by remember { mutableStateOf(files.map { it.index }.toSet()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Choose files") },
+        text = {
+            Column {
+                Text(fileName, style = MaterialTheme.typography.bodySmall, color = SkinkThemeTokens.semantic.mutedText)
+                Spacer(Modifier.height(SkinkSpacing.sm))
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    files.forEach { f ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = f.index in selected,
+                                onCheckedChange = { checked ->
+                                    selected = if (checked) selected + f.index else selected - f.index
+                                }
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(f.path, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    "${f.sizeBytes / 1024} KiB",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SkinkThemeTokens.semantic.mutedText
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = selected.isNotEmpty(),
+                onClick = { onConfirm(selected) }
+            ) { Text("Add torrent") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
 }
 
 @Composable
@@ -488,6 +642,11 @@ private fun AddDownloadScreen(
     var checksum by remember { mutableStateOf("") }
     var sequential by remember { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(showAdvancedInitially) }
+    var queueName by remember { mutableStateOf("Main") }
+    var priorityText by remember { mutableStateOf("0") }
+    var overwriteExisting by remember { mutableStateOf(false) }
+    var sessionLimitMib by remember { mutableStateOf("0") }
+    var openWithPackage by remember { mutableStateOf("") }
 
     SkinkFullScreenScaffold(
         title = "Add download",
@@ -556,6 +715,38 @@ private fun AddDownloadScreen(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                OutlinedTextField(
+                    value = queueName,
+                    onValueChange = { queueName = it },
+                    label = { Text("Queue name (default Main)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = priorityText,
+                    onValueChange = { priorityText = it.filter { ch -> ch.isDigit() || ch == '-' }.take(4) },
+                    label = { Text("Priority (-100 to 100)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = sessionLimitMib,
+                    onValueChange = { sessionLimitMib = it.filter(Char::isDigit) },
+                    label = { Text("Session data limit (MiB, 0 unlimited)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = openWithPackage,
+                    onValueChange = { openWithPackage = it },
+                    label = { Text("Open with app package after completion (optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = overwriteExisting, onCheckedChange = { overwriteExisting = it })
+                    Text("Overwrite existing file", style = MaterialTheme.typography.bodyMedium)
+                }
             }
 
             Row(
@@ -574,7 +765,12 @@ private fun AddDownloadScreen(
                                     segments = segments.toIntOrNull()?.coerceIn(1, 32) ?: 8,
                                     speedLimitBytesPerSecond = (speedLimitKib.toLongOrNull() ?: 0L) * 1024L,
                                     proxyUrl = proxyUrl.trim(),
-                                    expectedChecksum = checksum.trim()
+                                    expectedChecksum = checksum.trim(),
+                                    queueName = queueName.trim().ifBlank { "Main" },
+                                    priority = priorityText.toIntOrNull()?.coerceIn(-100, 100) ?: 0,
+                                    fileConflictPolicy = if (overwriteExisting) FileConflictPolicy.OVERWRITE else FileConflictPolicy.AUTO_RENAME,
+                                    sessionDataLimitBytes = (sessionLimitMib.toLongOrNull() ?: 0L) * 1024L * 1024L,
+                                    completionIntentPackage = openWithPackage.trim()
                                 )
                             )
                         }

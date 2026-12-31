@@ -12,7 +12,8 @@ import kotlin.math.roundToLong
 class SegmentPlanner(
     val totalSize: Long,
     val minSplitBytes: Long = DEFAULT_MIN_SPLIT,
-    initialPreemptAfterMs: Long = DEFAULT_PREEMPT_AFTER_MS
+    initialPreemptAfterMs: Long = DEFAULT_PREEMPT_AFTER_MS,
+    private val dynamicSegmentationEnabled: Boolean = true
 ) {
     data class PlannedSegment(
         val start: Long,
@@ -117,6 +118,7 @@ class SegmentPlanner(
         }
 
         // 3. Dynamically split the active segment with the largest unclaimed tail
+        if (!dynamicSegmentationEnabled) return null
         var bestSplitIdx = -1
         var bestSplitPoint = -1L
         var bestUnclaimed = -1L

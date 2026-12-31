@@ -2,6 +2,7 @@ package org.skink.browser.downloads
 
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
@@ -13,20 +14,27 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import okhttp3.Credentials
+import okhttp3.Dispatcher
 import okhttp3.Dns
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.skink.browser.downloads.sites.SiteAdapterRegistry
 import org.skink.browser.downloads.sites.SiteHttpResponse
 import java.io.File
 import java.io.RandomAccessFile
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.URI
 import java.nio.ByteBuffer
 import java.security.MessageDigest
@@ -35,6 +43,10 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
+import java.security.cert.X509Certificate
 
 /**
  * Token-bucket aggregate rate limiter shared across all segments of a download batch.
@@ -73,10 +85,49 @@ class DownloadEngine(
     private val defaultDownloadDir: File,
     private val scope: CoroutineScope,
     private val appContext: Context? = null,
-    private val onNotifyLowMemoryBufferShrink: ((String) -> Unit)? = null
+    private val onNotifyLowMemoryBufferShrink: ((String) -> Unit)? = null,
+    private val store: DownloadStore? = null
 ) {
     private val _records = MutableStateFlow<List<DownloadRecord>>(emptyList())
+    private val _privateRecords = MutableStateFlow<List<DownloadRecord>>(emptyList())
     val records: StateFlow<List<DownloadRecord>> = _records.asStateFlow()
+    val privateRecords: StateFlow<List<DownloadRecord>> = _privateRecords.asStateFlow()
+    @Volatile private var dirty = false
+
+    init {
+        store?.let { s ->
+            val engineSettings = s.loadEngineSettings()
+            domainRules = engineSettings.domainRules
+            alternateSpeedLimitBps = engineSettings.alternateSpeedLimitBps
+            val saved = s.loadRecords().filterNot { it.request.isPrivateTab }
+            if (saved.isNotEmpty()) {
+                _records.value = saved
+                saved.filter { it.status.isActive }.forEach { rec ->
+                    scope.launch {
+                        delay(100)
+                        enqueue(rec.request.copy(existingId = rec.id))
+                    }
+                }
+            }
+            scope.launch {
+                while (isActive) {
+                    delay(1500)
+                    if (dirty) flushRecords()
+                }
+            }
+        }
+    }
+
+    fun allRecords(): List<DownloadRecord> = _records.value + _privateRecords.value
+
+    private fun findRecord(id: String): DownloadRecord? =
+        _records.value.firstOrNull { it.id == id } ?: _privateRecords.value.firstOrNull { it.id == id }
+
+    private fun flushRecords() {
+        val s = store ?: return
+        runCatching { s.saveRecords(_records.value) }
+        dirty = false
+    }
 
     val sessionBytesReceived = AtomicLong(0L)
     @Volatile var alternateSpeedLimitBps: Long = 0L
@@ -99,22 +150,92 @@ class DownloadEngine(
         ioBufferBytes = DEFAULT_BUFFER_BYTES
     }
 
+    fun setAlternateSpeedLimit(bytesPerSecond: Long) {
+        alternateSpeedLimitBps = bytesPerSecond.coerceAtLeast(0L)
+        persistEngineSettings()
+    }
+
+    fun addDomainRule(rule: DomainRule) {
+        domainRules = domainRules.filterNot { it.domain.equals(rule.domain, ignoreCase = true) } + rule
+        persistEngineSettings()
+    }
+
+    fun removeDomainRule(rule: DomainRule) {
+        domainRules = domainRules.filterNot { it.domain.equals(rule.domain, ignoreCase = true) }
+        persistEngineSettings()
+    }
+
+    private fun persistEngineSettings() {
+        store?.saveEngineSettings(SavedEngineSettings(domainRules = domainRules.toList(), alternateSpeedLimitBps = alternateSpeedLimitBps))
+    }
+
     fun enqueue(request: DownloadRequest): String {
         val id = request.existingId.ifBlank { UUID.randomUUID().toString() }
-        val target = resolveTargetFile(request)
-        val category = request.category.ifBlank { DownloadCategories.categoryForName(target.name) }
+        val existingRec = findRecord(id)
+        val effectiveRequest = if (request.resumeSegments.isEmpty() && existingRec != null && existingRec.segments.isNotEmpty()) {
+            request.copy(resumeSegments = existingRec.segments)
+        } else request
+        val target = if (existingRec != null && existingRec.targetPath.isNotBlank() && !effectiveRequest.targetPath.isNotBlank()) {
+            File(existingRec.targetPath)
+        } else resolveTargetFile(effectiveRequest)
+        val category = effectiveRequest.category.ifBlank { DownloadCategories.categoryForName(target.name) }
 
-        val initialRecord = DownloadRecord(
+        val initialRecord = existingRec?.copy(
+            status = DownloadStatus.QUEUED,
+            errorMessage = "",
+            totalBytes = if (effectiveRequest.expectedTotalBytes > 0) effectiveRequest.expectedTotalBytes else existingRec.totalBytes,
+            request = effectiveRequest
+        ) ?: DownloadRecord(
             id = id,
-            url = request.url,
+            url = effectiveRequest.url,
             targetPath = target.absolutePath,
             category = category,
-            totalBytes = request.expectedTotalBytes,
+            totalBytes = effectiveRequest.expectedTotalBytes,
             status = DownloadStatus.QUEUED,
-            request = request
+            request = effectiveRequest
         )
         upsertRecord(initialRecord)
-        startTransfer(id, request, target)
+        startTransfer(id, effectiveRequest, target)
+        return id
+    }
+
+    /**
+     * Moves a file assembled from a page blob URL into the download folder,
+     * publishes it to MediaStore when possible, and adds a completed record.
+     */
+    fun importLocalFile(
+        sourceFile: File,
+        displayName: String,
+        url: String,
+        pageTitle: String,
+        isPrivateTab: Boolean
+    ): String {
+        val id = UUID.randomUUID().toString()
+        val safeName = DownloadCategories.safeSuggestedFilename(displayName.ifBlank { "download.bin" })
+        val target = resolveTargetFileWithConflictPolicy(
+            File(defaultDownloadDir, safeName),
+            FileConflictPolicy.AUTO_RENAME
+        )
+        defaultDownloadDir.mkdirs()
+        if (!sourceFile.renameTo(target)) {
+            sourceFile.copyTo(target, overwrite = true)
+            sourceFile.delete()
+        }
+        val finalSize = target.length()
+        val publishedUri = publishToMediaStoreIfNeeded(target)
+        if (publishedUri != null) target.delete()
+        val record = DownloadRecord(
+            id = id,
+            url = url,
+            targetPath = publishedUri ?: target.absolutePath,
+            category = DownloadCategories.categoryForName(safeName),
+            totalBytes = finalSize,
+            completedBytes = finalSize,
+            status = DownloadStatus.COMPLETED,
+            request = DownloadRequest(url = url, pageTitle = pageTitle, isPrivateTab = isPrivateTab),
+            displayName = safeName
+        )
+        upsertRecord(record)
         return id
     }
 
@@ -135,8 +256,8 @@ class DownloadEngine(
     fun cancel(id: String, deletePart: Boolean = true) {
         hlsJobs.remove(id)?.cancel()
         activeJobs.remove(id)?.cancel(CancellationException("Canceled"))
-        val rec = _records.value.firstOrNull { it.id == id }
-        if (deletePart && rec != null) {
+        val rec = findRecord(id)
+        if (deletePart && rec != null && !rec.targetPath.startsWith("content://")) {
             File("${rec.targetPath}.part").delete()
         }
         updateRecord(id) { it.copy(status = DownloadStatus.CANCELED, speedBytesPerSec = 0.0) }
@@ -144,15 +265,18 @@ class DownloadEngine(
 
     fun removeRecord(id: String, deleteFile: Boolean = false) {
         cancel(id, deletePart = true)
-        val rec = _records.value.firstOrNull { it.id == id }
+        val rec = findRecord(id)
         if (deleteFile && rec != null) {
-            File(rec.targetPath).delete()
+            deleteTargetPath(rec.targetPath)
         }
         _records.update { list -> list.filterNot { it.id == id } }
+        _privateRecords.update { list -> list.filterNot { it.id == id } }
+        dirty = true
+        flushRecords()
     }
 
     fun replaceExpiredUrlAndResume(id: String, newUrl: String) {
-        val rec = _records.value.firstOrNull { it.id == id } ?: return
+        val rec = findRecord(id) ?: return
         val updatedReq = rec.request.copy(url = newUrl, existingId = id)
         enqueue(updatedReq)
     }
@@ -162,12 +286,37 @@ class DownloadEngine(
         val job = scope.launch(Dispatchers.IO) {
             try {
                 updateRecord(id) { it.copy(status = DownloadStatus.CONNECTING, errorMessage = "") }
+                if (DashDownloader.isDashUrl(request.url)) {
+                    val dashTarget = DashDownloader.dashTargetFile(target)
+                    val dash = DashDownloader(buildHttpClient(request))
+                    val res = dash.download(
+                        manifestUrl = request.url,
+                        targetFile = dashTarget,
+                        stagingDir = File(target.parentFile, ".skink_dash_$id"),
+                        headers = request.headers
+                    ) { done ->
+                        updateRecord(id) { it.copy(status = DownloadStatus.DOWNLOADING, completedBytes = done) }
+                    }
+                    res.getOrThrow()
+                    updateRecord(id) {
+                        it.copy(
+                            status = DownloadStatus.COMPLETED,
+                            targetPath = dashTarget.absolutePath,
+                            displayName = dashTarget.name,
+                            completedBytes = dashTarget.length(),
+                            totalBytes = dashTarget.length(),
+                            errorMessage = ""
+                        )
+                    }
+                    return@launch
+                }
                 if (request.url.contains(".m3u8", ignoreCase = true)) {
+                    val hlsTarget = hlsTargetFile(target)
                     val hls = HlsDownloader(buildHttpClient(request))
                     hlsJobs[id] = hls
                     val res = hls.download(
                         playlistUrl = request.url,
-                        targetFile = target,
+                        targetFile = hlsTarget,
                         stagingDir = File(target.parentFile, ".skink_hls_$id"),
                         headers = request.headers
                     ) { done, _, _ ->
@@ -175,11 +324,39 @@ class DownloadEngine(
                     }
                     hlsJobs.remove(id)
                     res.getOrThrow()
-                    updateRecord(id) { it.copy(status = DownloadStatus.COMPLETED, completedBytes = target.length()) }
+                    updateRecord(id) {
+                        it.copy(
+                            status = DownloadStatus.COMPLETED,
+                            targetPath = hlsTarget.absolutePath,
+                            displayName = hlsTarget.name,
+                            completedBytes = hlsTarget.length(),
+                            totalBytes = hlsTarget.length(),
+                            errorMessage = ""
+                        )
+                    }
                     return@launch
                 }
 
-                runHttpTransfer(id, request, target)
+                var attempt = 0
+                while (true) {
+                    try {
+                        runHttpTransfer(id, request, target)
+                        break
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (!RetryPolicy.isRetriable(e) || attempt >= request.maxRetries) throw e
+                        attempt++
+                        val waitMs = RetryPolicy.retryDelayMs(attempt, request.retryBaseDelayMs.toLong(), e.message)
+                        updateRecord(id) {
+                            it.copy(
+                                status = DownloadStatus.CONNECTING,
+                                errorMessage = "Retry $attempt/${request.maxRetries} in ${(waitMs + 999) / 1000}s"
+                            )
+                        }
+                        delay(waitMs)
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -238,6 +415,17 @@ class DownloadEngine(
         if (request.expectedTotalBytes > 0 && totalBytes > 0 && request.expectedTotalBytes != totalBytes) {
             error("Remote file size changed (${request.expectedTotalBytes} -> $totalBytes); cannot resume safely")
         }
+        if (request.entityTag.isNotBlank() && finalProbe.entityTag.isNotBlank() && request.entityTag != finalProbe.entityTag) {
+            error("Remote ETag changed (${request.entityTag} -> ${finalProbe.entityTag}); cannot resume safely")
+        }
+        if (request.lastModified.isNotBlank() && finalProbe.lastModified.isNotBlank() && request.lastModified != finalProbe.lastModified) {
+            error("Remote Last-Modified changed; cannot resume safely")
+        }
+        if (finalProbe.entityTag.isNotBlank() || finalProbe.lastModified.isNotBlank()) {
+            updateRecord(id) {
+                it.copy(request = it.request.copy(entityTag = finalProbe.entityTag, lastModified = finalProbe.lastModified))
+            }
+        }
         if (totalBytes > 0) {
             checkDiskSpace(initialTarget.parentFile ?: defaultDownloadDir, totalBytes)
         }
@@ -252,6 +440,19 @@ class DownloadEngine(
             else -> 0L
         }
         val limiter = TokenBucketRateLimiter(effectiveSpeed)
+        var lastSpeedMs = System.currentTimeMillis()
+        var lastSpeedBytes = 0L
+        fun reportProgress(done: Long) {
+            val now = System.currentTimeMillis()
+            if (now - lastSpeedMs >= 500) {
+                val bps = ((done - lastSpeedBytes) * 1000.0 / (now - lastSpeedMs)).coerceAtLeast(0.0)
+                lastSpeedBytes = done
+                lastSpeedMs = now
+                updateRecord(id) { it.copy(completedBytes = done, speedBytesPerSec = bps) }
+            } else {
+                updateRecord(id) { it.copy(completedBytes = done) }
+            }
+        }
 
         val useSegments = totalBytes > 0 && finalProbe.rangeSupported && maxSegs > 1 && !request.httpMethod.equals("POST", true)
         val raf = RandomAccessFile(partFile, "rw")
@@ -263,10 +464,11 @@ class DownloadEngine(
             var magicReadLen = 0
 
             if (!useSegments) {
-                val resumeFrom = if (partFile.exists() && finalProbe.rangeSupported && totalBytes <= 0) partFile.length() else 0L
+                val existingLen = if (partFile.exists()) partFile.length() else 0L
+                val resumeFrom = if (finalProbe.rangeSupported && existingLen > 0 && (totalBytes <= 0 || existingLen < totalBytes)) existingLen else 0L
                 val req = buildGetOrPostRequest(currentUrl, headers, request, if (resumeFrom > 0) "bytes=$resumeFrom-" else null)
                 client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful && resp.code != 206) error("HTTP ${resp.code}")
+                    if (!resp.isSuccessful && resp.code != 206) httpError(resp)
                     val ct = resp.header("Content-Type").orEmpty()
                     if (ct.contains("text/html", ignoreCase = true) && !initialTarget.extension.equals("html", true)) {
                         error("Server returned HTML instead of file data; partial file preserved. Refresh the link from the source page.")
@@ -289,12 +491,24 @@ class DownloadEngine(
                         raf.write(buf, 0, n)
                         written += n
                         sessionBytesReceived.addAndGet(n.toLong())
-                        updateRecord(id) { it.copy(completedBytes = written) }
+                        if (request.sessionDataLimitBytes > 0 && sessionBytesReceived.get() > request.sessionDataLimitBytes) {
+                            error("Session data limit reached")
+                        }
+                        reportProgress(written)
                     }
                     if (totalBytes <= 0) raf.setLength(written)
                 }
             } else {
-                val planner = SegmentPlanner(totalBytes)
+                val restored = if (request.resumeSegments.isNotEmpty() && partFile.exists() && partFile.length() == totalBytes) {
+                    val ranges = request.resumeSegments.sortedBy { it.start }.mapNotNull { s ->
+                        val endExclusive = s.end + 1
+                        if (s.start < 0 || endExclusive > totalBytes || endExclusive <= s.start) return@mapNotNull null
+                        val cursor = (s.start + s.written).coerceIn(s.start, endExclusive)
+                        SegmentPlanner.SavedSegmentRange(s.start, cursor, endExclusive)
+                    }
+                    if (ranges.isNotEmpty()) SegmentPlanner.resume(totalBytes, SegmentPlanner.DEFAULT_MIN_SPLIT, ranges) else null
+                } else null
+                val planner = restored ?: SegmentPlanner(totalBytes, dynamicSegmentationEnabled = request.dynamicSegmentation)
                 planners[id] = planner
                 val workerCounter = AtomicInteger(0)
                 val channel = raf.channel
@@ -311,7 +525,7 @@ class DownloadEngine(
                                     val rangeHeader = "bytes=${assignment.from}-${assignment.to - 1}"
                                     val req = buildGetOrPostRequest(currentUrl, headers, request, rangeHeader)
                                     client.newCall(req).execute().use { resp ->
-                                        if (resp.code != 206 && resp.code != 200) error("HTTP ${resp.code}")
+                                        if (resp.code != 206 && resp.code != 200) httpError(resp)
                                         planner.recordTtfbSample(System.currentTimeMillis() - t0)
                                         val stream = resp.body.byteStream()
                                         var pos = assignment.from
@@ -336,8 +550,11 @@ class DownloadEngine(
                                             planner.commit(workerId, pos, toWrite.toLong())
                                             pos += toWrite
                                             sessionBytesReceived.addAndGet(toWrite.toLong())
+                                            if (request.sessionDataLimitBytes > 0 && sessionBytesReceived.get() > request.sessionDataLimitBytes) {
+                                                error("Session data limit reached")
+                                            }
                                             val totalDone = planner.downloadedBytes()
-                                            updateRecord(id) { it.copy(completedBytes = totalDone) }
+                                            reportProgress(totalDone)
                                             if (claim.reachedBoundary) break
                                         }
                                     }
@@ -363,20 +580,66 @@ class DownloadEngine(
             }
         }
 
-        val finalTarget = resolveTargetFileWithConflictPolicy(initialTarget, request.fileConflictPolicy)
+        val semanticTarget = if (request.enableSemanticNaming) {
+            runCatching {
+                val header = ByteArray(FileNaming.MAGIC_HEADER_SIZE)
+                val read = partFile.inputStream().use { it.read(header) }
+                val magic = if (read > 0) header.copyOf(read) else header
+                val resolvedName = FileNaming.resolveSemanticFilename(initialTarget.name, request.pageTitle, magic)
+                if (resolvedName.isBlank()) initialTarget else File(initialTarget.parentFile, resolvedName)
+            }.getOrDefault(initialTarget)
+        } else initialTarget
+        val finalTarget = resolveTargetFileWithConflictPolicy(semanticTarget, request.fileConflictPolicy)
         if (!partFile.renameTo(finalTarget)) {
             partFile.copyTo(finalTarget, overwrite = true)
             partFile.delete()
         }
-        publishToMediaStoreIfNeeded(finalTarget)
+        val finalName = finalTarget.name
+        val finalSize = finalTarget.length()
+        val publishedUri = publishToMediaStoreIfNeeded(finalTarget)
+        if (publishedUri != null) finalTarget.delete()
         updateRecord(id) {
             it.copy(
                 status = DownloadStatus.COMPLETED,
-                targetPath = finalTarget.absolutePath,
-                completedBytes = finalTarget.length(),
-                totalBytes = finalTarget.length(),
-                speedBytesPerSec = 0.0
+                targetPath = publishedUri ?: finalTarget.absolutePath,
+                displayName = finalName,
+                completedBytes = finalSize,
+                totalBytes = finalSize,
+                speedBytesPerSec = 0.0,
+                errorMessage = ""
             )
+        }
+        launchPostDownloadIntent(request.completionIntentPackage, finalTarget, publishedUri)
+    }
+
+    private fun launchPostDownloadIntent(packageName: String, finalFile: File, publishedUri: String?) {
+        val pkg = packageName.trim()
+        val ctx = appContext ?: return
+        if (pkg.isEmpty()) return
+        runCatching {
+            val uri = when {
+                publishedUri != null -> android.net.Uri.parse(publishedUri)
+                else -> androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", finalFile)
+            }
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, DownloadCategories.mimeTypeForName(finalFile.name))
+                setPackage(pkg)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            ctx.startActivity(intent)
+        }
+    }
+
+    private fun httpError(resp: Response): Nothing {
+        val retryAfter = RetryPolicy.retryAfterMillis(resp.header("Retry-After"))
+        error("HTTP ${resp.code}" + if (retryAfter > 0) " retry-after-ms=$retryAfter" else "")
+    }
+
+    private fun deleteTargetPath(path: String) {
+        if (path.startsWith("content://")) {
+            runCatching { appContext?.contentResolver?.delete(android.net.Uri.parse(path), null, null) }
+        } else {
+            File(path).delete()
         }
     }
 
@@ -392,6 +655,8 @@ class DownloadEngine(
         if (reqSpec.httpMethod.equals("POST", true)) return ProbeResult()
         val headReq = Request.Builder().url(url).head().apply {
             BrowserCamouflage.buildOrderedHeaders(headers, BrowserCamouflage.Profile.AUTO).forEach { (k, v) -> header(k, v) }
+            if (reqSpec.username.isNotEmpty()) header("Authorization", Credentials.basic(reqSpec.username, reqSpec.password))
+            tag(RedirectTag::class.java, RedirectTag(url, reqSpec.maximumRedirects))
         }.build()
         runCatching {
             client.newCall(headReq).execute().use { resp ->
@@ -442,6 +707,10 @@ class DownloadEngine(
         BrowserCamouflage.buildOrderedHeaders(headers, BrowserCamouflage.parseProfile(reqSpec.browserTlsProfile))
             .forEach { (k, v) -> builder.header(k, v) }
         if (!rangeHeader.isNullOrBlank()) builder.header("Range", rangeHeader)
+        if (reqSpec.username.isNotEmpty()) {
+            builder.header("Authorization", Credentials.basic(reqSpec.username, reqSpec.password))
+        }
+        builder.tag(RedirectTag::class.java, RedirectTag(url, reqSpec.maximumRedirects))
         if (reqSpec.httpMethod.equals("POST", true)) {
             builder.post(reqSpec.requestBody.toRequestBody(null))
         } else {
@@ -455,17 +724,54 @@ class DownloadEngine(
             .connectTimeout(request.connectTimeoutSeconds.toLong(), TimeUnit.SECONDS)
             .readTimeout(request.lowSpeedTimeoutSeconds.toLong(), TimeUnit.SECONDS)
             .followRedirects(true)
-        if (!request.allowPrivateNetworkRedirects) {
-            builder.dns(object : Dns {
-                override fun lookup(hostname: String): List<InetAddress> {
-                    val addrs = Dns.SYSTEM.lookup(hostname)
-                    val safe = addrs.filterNot { NetworkSecurity.isPrivateOrLoopbackAddress(it) }
-                    if (safe.isEmpty()) error("Blocked private/loopback address for $hostname")
-                    return safe
-                }
+            .dispatcher(Dispatcher().apply {
+                maxRequestsPerHost = request.perHostConnectionLimit.coerceIn(1, 128)
             })
+            .addNetworkInterceptor(redirectInterceptor())
+        parseProxy(request.proxyUrl)?.let { builder.proxy(it) }
+        val dohUrl = request.dohUrl.ifBlank { defaultDohUrl }
+        val baseDns: Dns = if (dohUrl.isNotBlank()) DohResolver.create(dohUrl) else Dns.SYSTEM
+        builder.dns(object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                val addrs = baseDns.lookup(hostname)
+                if (request.allowPrivateNetworkRedirects) return addrs
+                val safe = addrs.filterNot { NetworkSecurity.isPrivateOrLoopbackAddress(it) }
+                if (safe.isEmpty()) error("Blocked private/loopback address for $hostname")
+                return safe
+            }
+        })
+        if (request.insecureSkipSslVerification) {
+            val trustAll = object : X509TrustManager {
+                override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+                override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+                override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+            }
+            val sslContext = SSLContext.getInstance("TLS").apply {
+                init(null, arrayOf<TrustManager>(trustAll), null)
+            }
+            builder.sslSocketFactory(sslContext.socketFactory, trustAll)
+            builder.hostnameVerifier { _, _ -> true }
         }
         return builder.build()
+    }
+
+    private fun redirectInterceptor(): Interceptor = Interceptor { chain ->
+        val request = chain.request()
+        val tag = request.tag(RedirectTag::class.java)
+            ?: return@Interceptor chain.proceed(request)
+        val hops = tag.hops.incrementAndGet()
+        if (hops > tag.maxRedirects + 1) {
+            throw java.io.IOException("Too many redirects (max ${tag.maxRedirects})")
+        }
+        var outgoing = request
+        if (!NetworkSecurity.isSameOrigin(tag.originalUrl, request.url.toString())) {
+            val b = request.newBuilder()
+            b.removeHeader("Authorization")
+            b.removeHeader("Cookie")
+            b.removeHeader("Proxy-Authorization")
+            outgoing = b.build()
+        }
+        chain.proceed(outgoing)
     }
 
     private fun executeSimple(
@@ -490,25 +796,26 @@ class DownloadEngine(
         }
     }
 
-    private fun publishToMediaStoreIfNeeded(file: File) {
-        val ctx = appContext ?: return
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
-        runCatching {
+    private fun publishToMediaStoreIfNeeded(file: File): String? {
+        val ctx = appContext ?: return null
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        return runCatching {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, file.name)
-                put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
+                put(MediaStore.Downloads.MIME_TYPE, DownloadCategories.mimeTypeForName(file.name))
                 put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
             val resolver = ctx.contentResolver
-            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
             resolver.openOutputStream(uri)?.use { out ->
                 file.inputStream().use { it.copyTo(out) }
             }
             values.clear()
             values.put(MediaStore.Downloads.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
-        }
+            uri.toString()
+        }.getOrNull()
     }
 
     private fun checkDiskSpace(dir: File, neededBytes: Long) {
@@ -569,21 +876,58 @@ class DownloadEngine(
     }
 
     private fun upsertRecord(record: DownloadRecord) {
-        _records.update { list ->
+        val target = if (record.request.isPrivateTab) _privateRecords else _records
+        target.update { list ->
             val idx = list.indexOfFirst { it.id == record.id }
             if (idx >= 0) list.toMutableList().apply { set(idx, record) }
             else listOf(record) + list
         }
+        dirty = true
+        if (record.request.isPrivateTab) return
+        flushRecords()
     }
 
     private fun updateRecord(id: String, transform: (DownloadRecord) -> DownloadRecord) {
-        _records.update { list ->
-            list.map { if (it.id == id) transform(it).copy(updatedAtMs = System.currentTimeMillis()) else it }
+        val before = findRecord(id)
+        fun apply(list: List<DownloadRecord>) = list.map {
+            if (it.id == id) transform(it).copy(updatedAtMs = System.currentTimeMillis()) else it
+        }
+        _records.update { apply(it) }
+        _privateRecords.update { apply(it) }
+        dirty = true
+        val after = findRecord(id)
+        if (after != null && (after.status != before?.status || after.errorMessage != before?.errorMessage)) {
+            flushRecords()
         }
     }
+
+    private data class RedirectTag(
+        val originalUrl: String,
+        val maxRedirects: Int,
+        val hops: AtomicInteger = AtomicInteger(0)
+    )
 
     companion object {
         const val DEFAULT_BUFFER_BYTES = 64 * 1024
         const val LOW_MEMORY_BUFFER_BYTES = 8 * 1024
+
+        fun parseProxy(raw: String): Proxy? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return null
+            val uri = runCatching { URI(if (trimmed.contains("://")) trimmed else "http://$trimmed") }.getOrNull() ?: return null
+            val host = uri.host ?: return null
+            val scheme = uri.scheme.orEmpty().lowercase()
+            val type = if (scheme.startsWith("socks")) Proxy.Type.SOCKS else Proxy.Type.HTTP
+            val port = if (uri.port > 0) uri.port else if (type == Proxy.Type.SOCKS) 1080 else 8080
+            return Proxy(type, InetSocketAddress(host, port))
+        }
+
+        /** HLS streams need a container extension so FFmpeg remuxing and playback work. */
+        fun hlsTargetFile(target: File): File {
+            val ext = target.extension.lowercase()
+            if (ext in setOf("mp4", "mkv", "mov", "webm", "ts")) return target
+            val base = if (target.name.contains('.')) target.name.substringBeforeLast('.') else target.name
+            return File(target.parentFile, "${base.ifBlank { "stream" }}.ts")
+        }
     }
 }

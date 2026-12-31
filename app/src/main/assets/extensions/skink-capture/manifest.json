@@ -8,9 +8,14 @@
     "webRequestBlocking",
     "cookies",
     "nativeMessaging",
+    "contextMenus",
     "geckoViewAddons",
+    "tabs",
     "<all_urls>"
   ],
+  "browser_action": {
+    "default_title": "Skink page grab"
+  },
   "browser_specific_settings": {
     "gecko": {
       "id": "capture@skink.browser"

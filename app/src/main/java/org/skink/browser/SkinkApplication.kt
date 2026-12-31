@@ -4,6 +4,9 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
@@ -17,15 +20,25 @@ import org.skink.browser.data.HttpsOnlyOption
  */
 class SkinkApplication : Application() {
 
+    /** Application-wide scope so downloads and torrents survive activity destruction. */
+    val applicationScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
     val geckoRuntime: GeckoRuntime by lazy {
         val saved = BrowserStorage(this).loadSettings()
         val contentBlocking = ContentBlocking.Settings.Builder()
-            .antiTracking(ContentBlocking.AntiTracking.STRICT)
+            .antiTracking(
+                if (saved.trackingProtectionEnabled) ContentBlocking.AntiTracking.STRICT
+                else ContentBlocking.AntiTracking.NONE
+            )
             .safeBrowsing(
-                ContentBlocking.SafeBrowsing.MALWARE or
-                    ContentBlocking.SafeBrowsing.UNWANTED or
-                    ContentBlocking.SafeBrowsing.HARMFUL or
-                    ContentBlocking.SafeBrowsing.PHISHING
+                if (saved.safeBrowsingEnabled) {
+                    ContentBlocking.SafeBrowsing.MALWARE or
+                        ContentBlocking.SafeBrowsing.UNWANTED or
+                        ContentBlocking.SafeBrowsing.HARMFUL or
+                        ContentBlocking.SafeBrowsing.PHISHING
+                } else {
+                    ContentBlocking.SafeBrowsing.NONE
+                }
             )
             .strictSocialTrackingProtection(true)
             .build()
@@ -47,6 +60,21 @@ class SkinkApplication : Application() {
 
     fun applyRuntimeSettings(settings: BrowserSettings) {
         val rs = geckoRuntime.settings
+        rs.contentBlocking
+            .setAntiTracking(
+                if (settings.trackingProtectionEnabled) ContentBlocking.AntiTracking.STRICT
+                else ContentBlocking.AntiTracking.NONE
+            )
+            .setSafeBrowsing(
+                if (settings.safeBrowsingEnabled) {
+                    ContentBlocking.SafeBrowsing.MALWARE or
+                        ContentBlocking.SafeBrowsing.UNWANTED or
+                        ContentBlocking.SafeBrowsing.HARMFUL or
+                        ContentBlocking.SafeBrowsing.PHISHING
+                } else {
+                    ContentBlocking.SafeBrowsing.NONE
+                }
+            )
         rs.setGlobalPrivacyControl(settings.gpcEnabled)
         rs.allowInsecureConnections = mapHttpsOnly(settings.httpsOnly)
         rs.fontSizeFactor = settings.textScalePercent / 100f

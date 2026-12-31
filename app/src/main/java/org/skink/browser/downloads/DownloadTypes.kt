@@ -1,8 +1,10 @@
 package org.skink.browser.downloads
 
+import kotlinx.serialization.Serializable
 import java.net.URLDecoder
 import java.util.Locale
 
+@Serializable
 enum class DownloadStatus {
     QUEUED,
     CONNECTING,
@@ -16,6 +18,7 @@ enum class DownloadStatus {
     val isActive: Boolean get() = this == QUEUED || this == CONNECTING || this == DOWNLOADING
 }
 
+@Serializable
 enum class FileConflictPolicy {
     AUTO_RENAME,
     OVERWRITE,
@@ -28,6 +31,7 @@ enum class MeteredNetworkPolicy {
     PAUSE_ACTIVE
 }
 
+@Serializable
 data class SegmentInfo(
     val index: Int = 0,
     val start: Long = 0,
@@ -37,6 +41,7 @@ data class SegmentInfo(
     val status: DownloadStatus = DownloadStatus.QUEUED
 )
 
+@Serializable
 data class CookieRecord(
     val name: String,
     val value: String,
@@ -72,6 +77,7 @@ object DohPresets {
     }
 }
 
+@Serializable
 data class DomainRule(
     val domain: String,
     val includeSubdomains: Boolean = true,
@@ -99,6 +105,7 @@ data class DomainRule(
     }
 }
 
+@Serializable
 data class DownloadRequest(
     val scheduleId: String = "",
     val existingId: String = "",
@@ -151,6 +158,7 @@ data class DownloadRequest(
     val isPrivateTab: Boolean = false
 )
 
+@Serializable
 data class DownloadRecord(
     val id: String,
     val url: String,
@@ -164,7 +172,8 @@ data class DownloadRecord(
     val updatedAtMs: Long = System.currentTimeMillis(),
     val segments: List<SegmentInfo> = emptyList(),
     val request: DownloadRequest,
-    val errorMessage: String = ""
+    val errorMessage: String = "",
+    val displayName: String = ""
 )
 
 object DownloadCategories {
@@ -189,6 +198,32 @@ object DownloadCategories {
             ext in videos -> "Video"
             ext in images -> "Images"
             else -> "General"
+        }
+    }
+
+    fun mimeTypeForName(name: String): String {
+        val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
+        return when (ext) {
+            "mp4", "m4v" -> "video/mp4"
+            "webm" -> "video/webm"
+            "mkv" -> "video/x-matroska"
+            "mp3" -> "audio/mpeg"
+            "m4a" -> "audio/mp4"
+            "ogg", "opus" -> "audio/ogg"
+            "flac" -> "audio/flac"
+            "wav" -> "audio/wav"
+            "pdf" -> "application/pdf"
+            "zip" -> "application/zip"
+            "7z" -> "application/x-7z-compressed"
+            "rar" -> "application/vnd.rar"
+            "apk" -> "application/vnd.android.package-archive"
+            "png" -> "image/png"
+            "jpg", "jpeg" -> "image/jpeg"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "txt" -> "text/plain"
+            "html" -> "text/html"
+            else -> "application/octet-stream"
         }
     }
 

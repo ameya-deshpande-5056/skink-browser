@@ -78,6 +78,15 @@ object NetworkSecurity {
         return lower != "authorization" && lower != "cookie" && lower != "proxy-authorization"
     }
 
+    fun isSameOrigin(originalUrl: String, targetUrl: String): Boolean {
+        val orig = runCatching { URI(originalUrl) }.getOrNull() ?: return false
+        val dest = runCatching { URI(targetUrl) }.getOrNull() ?: return false
+        fun effectivePort(u: URI): Int = if (u.port > 0) u.port else if (u.scheme.equals("https", true)) 443 else 80
+        return orig.scheme.equals(dest.scheme, true) &&
+            orig.host.equals(dest.host, true) &&
+            effectivePort(orig) == effectivePort(dest)
+    }
+
     fun applyCrossOriginHeaderPolicy(headers: MutableMap<String, String>, originalUrl: String, targetUrl: String) {
         val orig = runCatching { URI(originalUrl) }.getOrNull() ?: return
         val dest = runCatching { URI(targetUrl) }.getOrNull() ?: return

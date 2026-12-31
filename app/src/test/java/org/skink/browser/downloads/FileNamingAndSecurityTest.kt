@@ -31,6 +31,14 @@ class FileNamingAndSecurityTest {
     }
 
     @Test
+    fun hlsTargetFile_usesContainerExtensionForRemuxAndPlayback() {
+        val dir = java.io.File("/tmp")
+        assertEquals("index.ts", DownloadEngine.hlsTargetFile(java.io.File(dir, "index.m3u8")).name)
+        assertEquals("master.ts", DownloadEngine.hlsTargetFile(java.io.File(dir, "master")).name)
+        assertEquals("movie.mp4", DownloadEngine.hlsTargetFile(java.io.File(dir, "movie.mp4")).name)
+    }
+
+    @Test
     fun domainRules_matchSubdomainsBySpecificity() {
         val rules = listOf(
             DomainRule("example.com", includeSubdomains = true, maxSegments = 4),

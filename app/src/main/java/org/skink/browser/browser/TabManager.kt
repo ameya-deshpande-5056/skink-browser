@@ -8,10 +8,13 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -47,6 +50,9 @@ import org.skink.browser.data.ReadingListEntry
 import org.skink.browser.data.SavedSession
 import org.skink.browser.data.SavedTab
 import org.skink.browser.data.SiteSettingEntry
+import org.skink.browser.downloads.BlobChunkAssembler
+import org.skink.browser.downloads.BlobDownload
+import org.skink.browser.downloads.BlobEndReply
 import org.skink.browser.downloads.DownloadCategories
 import org.skink.browser.downloads.DownloadRequest
 import org.skink.browser.features.AutofillVaultData
@@ -55,6 +61,14 @@ import org.skink.browser.features.SavedCredential
 import java.io.File
 import java.net.URLEncoder
 import java.util.UUID
+import kotlin.coroutines.resume
+
+data class RenderedPageSnapshot(
+    val url: String,
+    val title: String,
+    val html: String,
+    val assets: List<String>
+)
 
 data class TabUiState(
     val id: String,
@@ -101,7 +115,9 @@ data class BrowserUiState(
     val readerArticle: ReaderArticle? = null,
     val findMatchCount: Int = 0,
     val findCurrentIndex: Int = 0,
-    val toastMessage: String? = null
+    val toastMessage: String? = null,
+    val focusAddressBar: Boolean = false,
+    val pendingExternalLink: String? = null
 )
 
 class TabManager(
@@ -113,12 +129,15 @@ class TabManager(
     private val onInstallXpiUrl: ((Uri) -> Unit),
     private val onExternalDownload: ((DownloadRequest) -> Unit),
     private val onExternalMagnet: ((String, Boolean) -> Unit),
+    private val onExternalBlob: ((BlobDownload) -> Unit) = {},
     private val onRequestFileUpload: ((Array<String>?, Boolean, (Array<Uri>?) -> Unit) -> Unit),
     private val onRequestAndroidPermissions: ((Array<String>, (Boolean) -> Unit) -> Unit),
-    private val onRuntimeSettingsChanged: ((BrowserSettings) -> Unit)
+    private val onRuntimeSettingsChanged: ((BrowserSettings) -> Unit),
+    private val onSessionCreated: (GeckoSession) -> Unit = {},
+    private val onOpenExternalLink: ((String) -> Unit) = {}
 ) {
     private val sessions = mutableMapOf<String, GeckoSession>()
-    private val savedSessionStates = mutableMapOf<String, GeckoSession.SessionState>()
+    private val savedSessionStates = mutableMapOf<String, String>()
     private val http = OkHttpClient()
     private val json = Json { ignoreUnknownKeys = true }
     private var suggestionJob: Job? = null
@@ -142,17 +161,71 @@ class TabManager(
         restoreOrCreateInitialTab()
     }
 
+    @Volatile private var captureAction: WebExtension.Action? = null
+    private var pendingRenderedGrab: ((Result<RenderedPageSnapshot>) -> Unit)? = null
+    private var pendingGrabToken: Any? = null
+    private val grabAssembler = GrabChunkAssembler()
+    private val blobAssembler = BlobChunkAssembler(File(appContext.cacheDir, "blob_staging"))
+    private val pageLoadWaiters = mutableMapOf<String, MutableList<CompletableDeferred<Boolean>>>()
+    @Volatile private var suppressHistoryRecording = false
+
     private fun installBuiltInCaptureExtension() {
         runtime.webExtensionController
             .installBuiltIn("resource://android/assets/extensions/skink-capture/")
             .accept { ext ->
-                ext?.setMessageDelegate(object : WebExtension.MessageDelegate {
+                ext ?: return@accept
+                ext.setActionDelegate(object : WebExtension.ActionDelegate {
+                    override fun onBrowserAction(
+                        extension: WebExtension,
+                        session: GeckoSession?,
+                        action: WebExtension.Action
+                    ) {
+                        captureAction = action
+                    }
+                })
+                ext.setMessageDelegate(object : WebExtension.MessageDelegate {
                     override fun onMessage(
                         nativeApp: String,
                         message: Any,
                         sender: WebExtension.MessageSender
                     ): GeckoResult<Any>? {
                         val obj = message as? org.json.JSONObject ?: return null
+                        when (obj.optString("type")) {
+                            "grabPageStart" -> {
+                                handleGrabStart(obj)
+                                return null
+                            }
+                            "grabPageChunk" -> {
+                                handleGrabChunk(obj)
+                                return null
+                            }
+                            "grabPageEnd" -> {
+                                handleGrabEnd(obj)
+                                return null
+                            }
+                            "grabPage" -> {
+                                handleGrabPageMessage(obj)
+                                return null
+                            }
+                            "blobStart" -> {
+                                handleBlobStart(obj)
+                                return null
+                            }
+                            "blobChunk" -> {
+                                handleBlobChunk(obj)
+                                return null
+                            }
+                            "blobEnd" -> {
+                                return handleBlobEnd(obj)
+                            }
+                            "blobError" -> {
+                                handleBlobError(obj)
+                                return null
+                            }
+                            "mediaCaptured" -> {
+                                showToast("Media detected. Downloading media file.")
+                            }
+                        }
                         val url = obj.optString("url")
                         if (url.isBlank()) return null
                         val activePrivate = _state.value.tabs.firstOrNull { it.id == _state.value.activeTabId }?.isPrivate == true
@@ -174,6 +247,61 @@ class TabManager(
                     }
                 }, "skink_capture")
             }
+    }
+
+    private fun handleBlobStart(obj: org.json.JSONObject) {
+        val activePrivate = _state.value.tabs.firstOrNull { it.id == _state.value.activeTabId }?.isPrivate == true
+        blobAssembler.start(
+            blobId = obj.optString("blobId"),
+            url = obj.optString("url"),
+            fileName = obj.optString("filename"),
+            mimeType = obj.optString("mimeType"),
+            expectedBytes = obj.optLong("size", -1L),
+            pageTitle = obj.optString("pageTitle"),
+            isPrivateTab = activePrivate
+        )
+    }
+
+    private fun handleBlobChunk(obj: org.json.JSONObject) {
+        val ok = blobAssembler.chunk(
+            blobId = obj.optString("blobId"),
+            seq = obj.optInt("seq", -1),
+            base64 = obj.optString("chunk")
+        )
+        if (!ok) blobAssembler.cancelIfActive(obj.optString("blobId"))
+    }
+
+    private fun handleBlobEnd(obj: org.json.JSONObject): GeckoResult<Any>? {
+        val result = blobAssembler.finish(obj.optString("blobId"), obj.optInt("total", -1))
+        return try {
+            result.onSuccess { blob ->
+                onExternalBlob(blob)
+                showToast("Saved ${blob.fileName}")
+            }.onFailure { err ->
+                showToast("Blob download failed: ${err.message ?: "unknown error"}")
+            }
+            val reply = BlobEndReply.from(result)
+            val json = org.json.JSONObject().apply {
+                put("ok", reply.ok)
+                if (!reply.ok) put("error", reply.error ?: "Blob download failed")
+            }
+            GeckoResult.fromValue(json)
+        } catch (e: Exception) {
+            showToast("Blob download failed: ${e.message ?: "unknown error"}")
+            val reply = BlobEndReply.fromException(e)
+            val json = org.json.JSONObject().apply {
+                put("ok", reply.ok)
+                if (!reply.ok) put("error", reply.error ?: "Blob download failed")
+            }
+            GeckoResult.fromValue(json)
+        }
+    }
+
+    private fun handleBlobError(obj: org.json.JSONObject) {
+        val blobId = obj.optString("blobId")
+        val message = obj.optString("error").ifBlank { "This blob cannot be fetched" }
+        blobAssembler.fail(blobId, message)
+        showToast("Blob download failed: $message")
     }
 
     private fun attachRuntimeDelegates() {
@@ -206,36 +334,216 @@ class TabManager(
             newTab(url = "about:blank", isPrivate = false)
             return
         }
+        // Restore tabs lazily: only the active tab opens a GeckoSession at startup to save memory.
+        savedSessionStates.clear()
         filtered.forEach { st ->
-            createSessionTab(
-                id = st.id,
-                url = st.url,
-                title = st.title,
-                isPrivate = false,
-                desktopMode = st.desktopMode,
-                groupName = st.groupName,
-                sessionStateJson = st.sessionStateJson
+            if (!st.sessionStateJson.isNullOrBlank()) savedSessionStates[st.id] = st.sessionStateJson
+        }
+        _state.update { s ->
+            s.copy(
+                tabs = filtered.map { st ->
+                    TabUiState(
+                        id = st.id,
+                        url = st.url,
+                        title = st.title,
+                        isPrivate = false,
+                        desktopMode = st.desktopMode,
+                        groupName = st.groupName,
+                        isUnloaded = true,
+                        lastActiveAtMs = st.lastActiveAtMs
+                    )
+                },
+                activeTabId = saved.activeTabId?.takeIf { id -> filtered.any { it.id == id } } ?: filtered.first().id
             )
         }
-        val active = saved.activeTabId?.takeIf { sessions.containsKey(it) } ?: filtered.first().id
-        selectTab(active)
+        selectTab(_state.value.activeTabId!!)
     }
 
     fun getActiveSession(): GeckoSession? = _state.value.activeTabId?.let { sessions[it] }
 
-    fun newTab(url: String = "about:blank", isPrivate: Boolean = false, groupName: String? = null): String {
+    private fun parseAssets(obj: org.json.JSONObject): List<String> {
+        val assets = mutableListOf<String>()
+        obj.optJSONArray("assets")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val a = arr.optString(i)
+                if (a.isNotBlank()) assets.add(a)
+            }
+        }
+        return assets
+    }
+
+    private fun handleGrabStart(obj: org.json.JSONObject) {
+        if (pendingRenderedGrab == null) return
+        grabAssembler.start(
+            url = obj.optString("url"),
+            title = obj.optString("title"),
+            expectedLength = obj.optInt("length", -1),
+            assets = parseAssets(obj)
+        )
+    }
+
+    private fun handleGrabChunk(obj: org.json.JSONObject) {
+        if (pendingRenderedGrab == null) return
+        grabAssembler.chunk(obj.optInt("seq", -1), obj.optString("chunk"))
+    }
+
+    private fun handleGrabEnd(obj: org.json.JSONObject) {
+        val callback = pendingRenderedGrab ?: run {
+            grabAssembler.reset()
+            return
+        }
+        pendingRenderedGrab = null
+        pendingGrabToken = null
+        callback(grabAssembler.finish(obj.optInt("total", -1)))
+    }
+
+    private fun handleGrabPageMessage(obj: org.json.JSONObject) {
+        val callback = pendingRenderedGrab
+        pendingRenderedGrab = null
+        pendingGrabToken = null
+        grabAssembler.reset()
+        if (callback == null) return
+        val html = obj.optString("html")
+        val ok = obj.optBoolean("ok", true)
+        if (!ok || html.isBlank()) {
+            val error = obj.optString("error").ifBlank { "Page returned no HTML" }
+            callback(Result.failure(IllegalStateException(error)))
+            return
+        }
+        callback(
+            Result.success(
+                RenderedPageSnapshot(
+                    url = obj.optString("url"),
+                    title = obj.optString("title"),
+                    html = html,
+                    assets = parseAssets(obj)
+                )
+            )
+        )
+    }
+
+    /**
+     * Asks the built-in capture extension to serialize the active page DOM after scripts ran.
+     * The trigger is a WebExtension browser action click; the result comes back over native messaging.
+     */
+    fun requestRenderedPage(timeoutMs: Long = 20000L, onResult: (Result<RenderedPageSnapshot>) -> Unit) {
+        requestRenderedPageInternal(Any(), timeoutMs, onResult)
+    }
+
+    private fun requestRenderedPageInternal(
+        token: Any,
+        timeoutMs: Long,
+        onResult: (Result<RenderedPageSnapshot>) -> Unit
+    ) {
+        val action = captureAction
+        if (action == null) {
+            onResult(Result.failure(IllegalStateException("Page capture extension is not ready")))
+            return
+        }
+        grabAssembler.reset()
+        pendingRenderedGrab = onResult
+        pendingGrabToken = token
+        try {
+            action.click()
+        } catch (e: Exception) {
+            if (pendingGrabToken === token) {
+                pendingRenderedGrab = null
+                pendingGrabToken = null
+                onResult(Result.failure(e))
+            }
+            return
+        }
+        scope.launch {
+            delay(timeoutMs)
+            if (pendingGrabToken === token) {
+                pendingRenderedGrab = null
+                pendingGrabToken = null
+                grabAssembler.reset()
+                onResult(Result.failure(IllegalStateException("Page capture timed out")))
+            }
+        }
+    }
+
+    /** Clears any pending page capture so late extension messages are ignored. */
+    fun cancelRenderedGrab() {
+        pendingRenderedGrab = null
+        pendingGrabToken = null
+        grabAssembler.reset()
+    }
+
+    suspend fun captureRenderedPage(timeoutMs: Long = 20000L): Result<RenderedPageSnapshot> =
+        suspendCancellableCoroutine { cont ->
+            val token = Any()
+            requestRenderedPageInternal(token, timeoutMs) { res ->
+                if (cont.isActive) cont.resume(res)
+            }
+            cont.invokeOnCancellation {
+                if (pendingGrabToken === token) {
+                    pendingRenderedGrab = null
+                    pendingGrabToken = null
+                    grabAssembler.reset()
+                }
+            }
+        }
+
+    fun loadInActiveTab(url: String) {
+        getActiveSession()?.loadUri(url)
+    }
+
+    /** Loads a URL in the active tab and waits until GeckoView reports the page stop. */
+    suspend fun loadActiveTabAndWait(url: String, timeoutMs: Long = 20000L): Boolean =
+        withContext(Dispatchers.Main.immediate) {
+            val tabId = _state.value.activeTabId ?: return@withContext false
+            val session = sessions[tabId] ?: return@withContext false
+            val deferred = CompletableDeferred<Boolean>()
+            synchronized(pageLoadWaiters) {
+                pageLoadWaiters.getOrPut(tabId) { mutableListOf() }.add(deferred)
+            }
+            val previousSuppress = suppressHistoryRecording
+            suppressHistoryRecording = true
+            try {
+                session.loadUri(url)
+                withTimeoutOrNull(timeoutMs) { deferred.await() } ?: false
+            } finally {
+                suppressHistoryRecording = previousSuppress
+                synchronized(pageLoadWaiters) {
+                    pageLoadWaiters[tabId]?.remove(deferred)
+                }
+            }
+        }
+
+    /** Loads a linked page in the active tab, lets scripts run, then returns its rendered DOM. */
+    suspend fun loadAndCaptureRenderedPage(
+        url: String,
+        loadTimeoutMs: Long = 20000L,
+        settleMs: Long = 350L,
+        captureTimeoutMs: Long = 20000L
+    ): Result<RenderedPageSnapshot> = withContext(Dispatchers.Main.immediate) {
+        val loaded = loadActiveTabAndWait(url, loadTimeoutMs)
+        if (!loaded) return@withContext Result.failure(IllegalStateException("Page load failed: $url"))
+        delay(settleMs)
+        captureRenderedPage(captureTimeoutMs)
+    }
+
+    fun newTab(
+        url: String = "about:blank",
+        isPrivate: Boolean = false,
+        groupName: String? = null,
+        sessionStateJson: String? = null
+    ): String {
         val id = UUID.randomUUID().toString()
         createSessionTab(
             id = id,
             url = url,
             title = if (isPrivate) "Private Tab" else "New Tab",
             isPrivate = isPrivate,
-            groupName = groupName
+            groupName = groupName,
+            sessionStateJson = sessionStateJson
         )
-        selectTab(id)
-        if (url.isNotBlank() && url != "about:blank") {
+        if (sessionStateJson.isNullOrBlank() && url.isNotBlank() && url != "about:blank") {
             sessions[id]?.loadUri(url)
         }
+        selectTab(id)
         persistSession()
         return id
     }
@@ -284,9 +592,11 @@ class TabManager(
         val session = GeckoSession(settings)
         attachDelegates(id, session, isPrivate)
         session.open(runtime)
-        if (!sessionStateJson.isNullOrBlank()) {
-            GeckoSession.SessionState.fromString(sessionStateJson)?.let { session.restoreState(it) }
-        } else if (url.isNotBlank() && url != "about:blank") {
+        onSessionCreated(session)
+        val restored = if (!sessionStateJson.isNullOrBlank()) {
+            GeckoSession.SessionState.fromString(sessionStateJson)?.also { session.restoreState(it) }
+        } else null
+        if (restored == null && url.isNotBlank() && url != "about:blank") {
             session.loadUri(url)
         }
         sessions[id] = session
@@ -305,6 +615,17 @@ class TabManager(
     }
 
     private fun attachDelegates(tabId: String, session: GeckoSession, isPrivate: Boolean) {
+        session.historyDelegate = object : GeckoSession.HistoryDelegate {
+            override fun onHistoryStateChange(
+                session: GeckoSession,
+                history: GeckoSession.HistoryDelegate.HistoryList
+            ) {
+                val serialized = (history as? GeckoSession.SessionState)?.toString() ?: return
+                if (isPrivate) return
+                savedSessionStates[tabId] = serialized
+            }
+        }
+
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLoadRequest(
                 session: GeckoSession,
@@ -315,6 +636,17 @@ class TabManager(
                     uri.path?.endsWith(".xpi", ignoreCase = true) == true
                 ) {
                     onInstallXpiUrl(uri)
+                    return GeckoResult.fromValue(AllowOrDeny.DENY)
+                }
+                val scheme = uri.scheme?.lowercase()
+                if (scheme == "magnet") {
+                    onExternalMagnet(request.uri, isPrivate)
+                    return GeckoResult.fromValue(AllowOrDeny.DENY)
+                }
+                if (scheme != null && scheme !in INTERNAL_SCHEMES) {
+                    if (isAllowedExternalScheme(scheme)) {
+                        _state.update { it.copy(pendingExternalLink = request.uri) }
+                    }
                     return GeckoResult.fromValue(AllowOrDeny.DENY)
                 }
                 return GeckoResult.fromValue(AllowOrDeny.ALLOW)
@@ -328,7 +660,7 @@ class TabManager(
             ) {
                 val cleanUrl = url ?: return
                 updateTab(tabId) { it.copy(url = cleanUrl, lastErrorCategory = null, lastErrorCode = null) }
-                if (!isPrivate && cleanUrl.startsWith("http")) {
+                if (!isPrivate && cleanUrl.startsWith("http") && !suppressHistoryRecording) {
                     recordHistory(cleanUrl, _state.value.tabs.firstOrNull { it.id == tabId }?.title ?: cleanUrl)
                 }
                 persistSession()
@@ -371,6 +703,8 @@ class TabManager(
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
                 updateTab(tabId) { it.copy(isLoading = false, progress = 100) }
+                val waiters = synchronized(pageLoadWaiters) { pageLoadWaiters.remove(tabId) }
+                waiters?.forEach { it.complete(success) }
                 persistSession()
             }
         }
@@ -503,7 +837,7 @@ class TabManager(
                 isPrivate = tab.isPrivate,
                 desktopMode = tab.desktopMode,
                 groupName = tab.groupName,
-                sessionStateJson = savedSessionStates[tab.id]?.toString()
+                sessionStateJson = savedSessionStates[tab.id]
             )
             updateTab(id) { it.copy(isUnloaded = false, lastActiveAtMs = System.currentTimeMillis()) }
         } else {
@@ -530,6 +864,7 @@ class TabManager(
 
     fun closeTab(id: String) {
         val closing = _state.value.tabs.firstOrNull { it.id == id }
+        val cachedState = savedSessionStates.remove(id)
         sessions.remove(id)?.close()
         _state.update { s ->
             val remaining = s.tabs.filterNot { it.id == id }
@@ -541,7 +876,8 @@ class TabManager(
                         url = closing.url,
                         title = closing.title,
                         desktopMode = closing.desktopMode,
-                        groupName = closing.groupName
+                        groupName = closing.groupName,
+                        sessionStateJson = cachedState
                     )
                 ) + s.recentlyClosed).take(20)
             } else s.recentlyClosed
@@ -555,10 +891,24 @@ class TabManager(
         }
     }
 
+    fun closeSession(session: GeckoSession) {
+        val id = sessions.entries.firstOrNull { it.value === session }?.key ?: return
+        closeTab(id)
+    }
+
+    fun bindAllSessions(block: (GeckoSession) -> Unit) {
+        sessions.values.forEach(block)
+    }
+
     fun reopenLastClosedTab() {
         val last = _state.value.recentlyClosed.firstOrNull() ?: return
         _state.update { it.copy(recentlyClosed = it.recentlyClosed.drop(1)) }
-        newTab(url = last.url, isPrivate = false, groupName = last.groupName)
+        newTab(
+            url = last.url,
+            isPrivate = false,
+            groupName = last.groupName,
+            sessionStateJson = last.sessionStateJson
+        )
     }
 
     fun unloadInactiveTabs() {
@@ -566,9 +916,34 @@ class TabManager(
         _state.value.tabs
             .filter { it.id != activeId && !it.isUnloaded && !it.isPrivate }
             .forEach { tab ->
+                sessions[tab.id]?.flushSessionState()
                 sessions.remove(tab.id)?.close()
                 updateTab(tab.id) { it.copy(isUnloaded = true) }
             }
+    }
+
+    fun respondExternalLink(allow: Boolean) {
+        val link = _state.value.pendingExternalLink ?: return
+        _state.update { it.copy(pendingExternalLink = null) }
+        if (allow) onOpenExternalLink(link)
+    }
+
+    fun requestExternalLink(uri: String) {
+        if (isAllowedExternalScheme(Uri.parse(uri).scheme?.lowercase().orEmpty())) {
+            _state.update { it.copy(pendingExternalLink = uri) }
+        }
+    }
+
+    fun handleMagnet(url: String, isPrivate: Boolean = false) {
+        if (url.startsWith("magnet:?", ignoreCase = true)) onExternalMagnet(url, isPrivate)
+    }
+
+    fun requestAddressBarFocus() {
+        _state.update { it.copy(focusAddressBar = true) }
+    }
+
+    fun clearAddressBarFocus() {
+        _state.update { it.copy(focusAddressBar = false) }
     }
 
     fun unlockPrivateTabs() {
@@ -699,11 +1074,11 @@ class TabManager(
             scope.launch(Dispatchers.IO) {
                 runCatching {
                     http.newCall(Request.Builder().url(tab.url).build()).execute().use { resp ->
-                        resp.body?.string()?.let { html ->
+                        resp.body.string().let { html ->
                             File(storage.offlineDir, offlineFile).writeText(html)
                         }
                     }
-                }
+                }.getOrNull()
             }
         }
         _state.update { s ->
@@ -735,6 +1110,16 @@ class TabManager(
         storage.saveHistory(emptyList())
         _state.update { it.copy(history = emptyList()) }
         showToast("Browsing data cleared")
+    }
+
+    fun removeFromReadingList(url: String) {
+        _state.update { s ->
+            val removed = s.readingList.firstOrNull { it.url == url }
+            removed?.offlineFileName?.let { name -> File(storage.offlineDir, name).delete() }
+            val updated = s.readingList.filterNot { it.url == url }
+            storage.saveReadingList(updated)
+            s.copy(readingList = updated)
+        }
     }
 
     fun toggleBookmarkCurrent() {
@@ -783,6 +1168,28 @@ class TabManager(
         storage.saveHistory(emptyList())
         _state.update { it.copy(history = emptyList()) }
     }
+
+    fun reloadStateFromStorage() {
+        val loaded = _state.value.copy(
+            bookmarks = storage.loadBookmarks(),
+            history = storage.loadHistory(),
+            readingList = storage.loadReadingList(),
+            siteSettings = storage.loadSiteSettings(),
+            settings = storage.loadSettings(),
+            vault = vault.load()
+        )
+        _state.value = loaded
+        sessions.values.forEach { it.settings.useTrackingProtection = loaded.settings.trackingProtectionEnabled }
+        onRuntimeSettingsChanged(loaded.settings)
+    }
+
+    fun exportAllStateJson(): String = storage.exportAllStateJson()
+
+    fun importAllStateJson(raw: String): Boolean = runCatching {
+        storage.importAllStateJson(raw)
+        reloadStateFromStorage()
+        true
+    }.getOrDefault(false)
 
     fun updateSettings(transform: (BrowserSettings) -> BrowserSettings) {
         val updated = transform(_state.value.settings)
@@ -849,7 +1256,8 @@ class TabManager(
                     isPrivate = false,
                     desktopMode = tab.desktopMode,
                     groupName = tab.groupName,
-                    lastActiveAtMs = tab.lastActiveAtMs
+                    lastActiveAtMs = tab.lastActiveAtMs,
+                    sessionStateJson = savedSessionStates[tab.id]
                 )
             }
         storage.saveSession(SavedSession(savedTabs, _state.value.activeTabId, _state.value.recentlyClosed))
@@ -873,6 +1281,15 @@ class TabManager(
     }
 
     companion object {
+        private val INTERNAL_SCHEMES = setOf(
+            "http", "https", "about", "data", "blob", "file", "resource", "moz-extension", "javascript", "view-source", "jar"
+        )
+        private val ALLOWED_EXTERNAL_SCHEMES = setOf(
+            "mailto", "tel", "sms", "smsto", "geo", "market", "intent", "whatsapp", "tg", "signal", "magnet"
+        )
+
+        fun isAllowedExternalScheme(scheme: String): Boolean = scheme.lowercase() in ALLOWED_EXTERNAL_SCHEMES
+
         fun resolveInputToUrl(input: String, searchTemplate: String): String {
             val trimmed = input.trim()
             if (trimmed.startsWith("http://") || trimmed.startsWith("https://") || trimmed.startsWith("about:")) {

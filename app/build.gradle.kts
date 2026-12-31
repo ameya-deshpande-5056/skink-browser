@@ -28,8 +28,8 @@ android {
         applicationId = "org.skink.browser"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = System.getenv("SKINK_VERSION_CODE")?.toIntOrNull() ?: 1
+        versionName = System.getenv("SKINK_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

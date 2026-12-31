@@ -96,6 +96,7 @@ data class BrowserSettings(
     val blockAutoplay: Boolean = true,
     val clearDataOnExit: Boolean = false,
     val biometricLockPrivateTabs: Boolean = false,
+    val blockScreenshotsInPrivate: Boolean = false,
     val closeOldTabsDays: Int = 0, // 0 = never
     val textScalePercent: Int = 100,
     val onboardingCompleted: Boolean = false,
