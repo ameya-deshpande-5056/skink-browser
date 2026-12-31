@@ -1,7 +1,16 @@
 package org.skink.browser.downloads
 
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
 import java.util.Calendar
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 /**
  * Named-queue scheduler with Main queue always present, priority ordering,
@@ -9,7 +18,8 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class DownloadScheduler(
     private val engine: DownloadEngine,
-    private val store: DownloadStore? = null
+    private val store: DownloadStore? = null,
+    private val appContext: Context? = null
 ) {
 
     private val queueConcurrency = ConcurrentHashMap<String, Int>().apply {
@@ -23,6 +33,9 @@ class DownloadScheduler(
     @Volatile var isNetworkMetered: Boolean = false
 
     init {
+        if (appContext != null) {
+            ScheduledDownloadReceiver.activeScheduler = this
+        }
         store?.loadSchedulerState()?.let { state ->
             state.queues.forEach { q ->
                 queueConcurrency[q.name] = q.concurrency.coerceIn(0, 64)
@@ -105,9 +118,62 @@ class DownloadScheduler(
             persist()
             engine.enqueue(req)
         }
+        scheduleNextWakeup(nowMs)
+    }
+
+    private fun scheduleNextWakeup(nowMs: Long) {
+        val ctx = appContext ?: return
+        val nextMs = pending.mapNotNull { nextWakeupMs(it, nowMs) }.minOrNull() ?: return
+        val alarmMgr = ctx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val pi = PendingIntent.getBroadcast(
+            ctx,
+            WAKEUP_REQUEST_CODE,
+            Intent(ctx, ScheduledDownloadReceiver::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmMgr.canScheduleExactAlarms()
+        if (canExact) {
+            alarmMgr.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, nextMs, pi)
+        } else {
+            alarmMgr.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, nextMs, pi)
+            val delayMs = (nextMs - nowMs).coerceAtLeast(0L)
+            val work = OneTimeWorkRequestBuilder<ScheduledDownloadWorker>()
+                .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
+                .build()
+            WorkManager.getInstance(ctx).enqueueUniqueWork(
+                WAKEUP_WORK_NAME,
+                ExistingWorkPolicy.REPLACE,
+                work
+            )
+        }
     }
 
     companion object {
+        private const val WAKEUP_REQUEST_CODE = 4401
+        private const val WAKEUP_WORK_NAME = "skink_scheduled_download_wakeup"
+
+        fun nextWakeupMs(request: DownloadRequest, nowMs: Long): Long? {
+            if (request.allowedWeekdays == 0 || request.windowStartSec > request.windowEndSec) return null
+            val earliest = maxOf(nowMs, request.scheduledAtMs)
+            if (isAllowedAt(request, earliest)) return earliest
+
+            val cal = Calendar.getInstance().apply { timeInMillis = earliest }
+            for (dayOffset in 0..7) {
+                val dayCal = (cal.clone() as Calendar).apply {
+                    if (dayOffset > 0) add(Calendar.DAY_OF_YEAR, dayOffset)
+                    set(Calendar.HOUR_OF_DAY, request.windowStartSec / 3600)
+                    set(Calendar.MINUTE, (request.windowStartSec % 3600) / 60)
+                    set(Calendar.SECOND, request.windowStartSec % 60)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                val candidate = dayCal.timeInMillis
+                if (candidate >= earliest && isAllowedAt(request, candidate)) {
+                    return candidate
+                }
+            }
+            return null
+        }
+
         fun isAllowedAt(request: DownloadRequest, epochMs: Long): Boolean {
             val cal = Calendar.getInstance().apply { timeInMillis = epochMs }
             val dayBit = when (cal.get(Calendar.DAY_OF_WEEK)) {

@@ -18,6 +18,11 @@
   - Fixed `FileProvider` `file_paths.xml` (`Download/` singular + `runCatching` in `DownloadsScreen.kt`) after `"Open with"` crashed on `x36xhzz.ts`; verified chooser opens cleanly.
   - Fixed R8 stripping `org.libtorrent4j.swig` director methods in `app/proguard-rules.pro` (`NoSuchMethodError` on `SwigDirector_alert_notify_callback_on_alert`); rebuilt, installed, and verified `Big Buck Bunny` magnet dialog + `Torrent · Connecting` (`Resolving magnet…`).
   - Noted `TabManager.kt` `Autofill.Delegate` is currently a stub comment (no in-page password save/fill yet; CSV import/export + `KeystoreVault` + Android system `AutofillManager` only).
+- **FTP, exact-time scheduling & WebRTC resolution:**
+  - Implemented `FtpDownloader.kt` (passive `PASV`/`EPSV`, `USER`/`PASS`, `TYPE I`, `SIZE`, `REST` resume, SSRF public-IP check) wired into `DownloadEngine.kt` for `ftp://` URLs; unit-tested with a local `ServerSocket` FTP fixture in `FtpDownloaderTest.kt`.
+  - Implemented exact-time wakeups via `AlarmManager` (`SCHEDULE_EXACT_ALARM` + `setExactAndAllowWhileIdle` / `setAndAllowWhileIdle` + `WorkManager` fallback) in `DownloadScheduler.kt` and `ScheduledDownloadReceiver.kt`; `nextWakeupMs` unit-tested in `SwStreamAndSchedulerTest.kt`.
+  - WebRTC leak protection is not in `docs/REQUIREMENTS.md` and GeckoView `162.x` does not expose a live `GeckoRuntimeSettings` toggle for `media.peerconnection.*` (only static `configFilePath` YAML at `GeckoRuntime.create`).
+  - Verified `./gradlew --no-daemon testDebugUnitTest lintDebug` passes.
 
 ## Assumed / Needs Manual Device Testing (No Emulator Used per User Request)
 - Device install of the audit branch build is blocked on the connected Android 16 device (`INSTALL_FAILED_USER_RESTRICTED`); enable "Install via USB" and install `app/build/outputs/apk/debug/app-debug.apk`.

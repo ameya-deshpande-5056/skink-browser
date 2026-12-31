@@ -336,6 +336,28 @@ class DownloadEngine(
                     }
                     return@launch
                 }
+                if (request.url.startsWith("ftp://", ignoreCase = true)) {
+                    val finalFtp = FtpDownloader.download(request, target) { done, total ->
+                        updateRecord(id) {
+                            it.copy(
+                                status = DownloadStatus.DOWNLOADING,
+                                completedBytes = done,
+                                totalBytes = if (total > 0L) total else it.totalBytes
+                            )
+                        }
+                    }
+                    updateRecord(id) {
+                        it.copy(
+                            status = DownloadStatus.COMPLETED,
+                            targetPath = finalFtp.absolutePath,
+                            displayName = finalFtp.name,
+                            completedBytes = finalFtp.length(),
+                            totalBytes = finalFtp.length(),
+                            errorMessage = ""
+                        )
+                    }
+                    return@launch
+                }
 
                 var attempt = 0
                 while (true) {

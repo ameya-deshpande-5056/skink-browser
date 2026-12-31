@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -36,5 +37,24 @@ class SwStreamAndSchedulerTest {
         val scheduler = DownloadScheduler(engine)
         assertTrue("Main" in scheduler.queueNames())
         dir.deleteRecursively()
+    }
+
+    @Test
+    fun scheduler_computesNextWakeupForFutureAndWindowedRequests() {
+        val now = 1_700_000_000_000L
+        val futureReq = DownloadRequest(url = "https://example.com/a.bin", scheduledAtMs = now + 60_000L)
+        assertEquals(now + 60_000L, DownloadScheduler.nextWakeupMs(futureReq, now))
+
+        val impossible = DownloadRequest(url = "https://example.com/b.bin", allowedWeekdays = 0)
+        assertNull(DownloadScheduler.nextWakeupMs(impossible, now))
+
+        val windowed = DownloadRequest(
+            url = "https://example.com/c.bin",
+            windowStartSec = 2 * 3600,
+            windowEndSec = 3 * 3600
+        )
+        val wakeup = DownloadScheduler.nextWakeupMs(windowed, now)!!
+        assertTrue(wakeup >= now)
+        assertTrue(DownloadScheduler.isAllowedAt(windowed, wakeup))
     }
 }

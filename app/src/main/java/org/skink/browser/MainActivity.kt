@@ -124,7 +124,7 @@ class MainActivity : FragmentActivity() {
             },
             store = downloadStore
         )
-        downloadScheduler = DownloadScheduler(downloadEngine, downloadStore)
+        downloadScheduler = DownloadScheduler(downloadEngine, downloadStore, applicationContext)
         torrentEngine = TorrentEngine(dlDir, appScope)
 
         val cm = getSystemService(ConnectivityManager::class.java)
