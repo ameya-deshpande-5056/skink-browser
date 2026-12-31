@@ -32,6 +32,7 @@ import org.skink.browser.data.BrowserStorage
 import org.skink.browser.downloads.DownloadEngine
 import org.skink.browser.downloads.DownloadScheduler
 import org.skink.browser.downloads.DownloadService
+import org.skink.browser.downloads.DownloadStore
 import org.skink.browser.extensions.ExtensionManager
 import org.skink.browser.features.KeystoreVault
 import org.skink.browser.features.ReadAloudController
@@ -106,10 +107,17 @@ class MainActivity : FragmentActivity() {
 
         val dlDir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: File(filesDir, "Downloads")
         val appScope = app.applicationScope
-        downloadEngine = DownloadEngine(dlDir, appScope, applicationContext) { msg ->
-            runOnUiThread { Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show() }
-        }
-        downloadScheduler = DownloadScheduler(downloadEngine)
+        val downloadStore = DownloadStore(applicationContext)
+        downloadEngine = DownloadEngine(
+            defaultDownloadDir = dlDir,
+            scope = appScope,
+            appContext = applicationContext,
+            onNotifyLowMemoryBufferShrink = { msg ->
+                runOnUiThread { Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show() }
+            },
+            store = downloadStore
+        )
+        downloadScheduler = DownloadScheduler(downloadEngine, downloadStore)
         torrentEngine = TorrentEngine(dlDir, appScope)
 
         val cm = getSystemService(ConnectivityManager::class.java)
@@ -125,8 +133,12 @@ class MainActivity : FragmentActivity() {
 
         // Keep the foreground service notification in sync with real active work.
         lifecycleScope.launch {
-            combine(downloadEngine.records, torrentEngine.torrents) { records, torrents ->
-                val activeDownloads = records.count { it.status.isActive }
+            combine(
+                downloadEngine.records,
+                downloadEngine.privateRecords,
+                torrentEngine.torrents
+            ) { records, privateRecords, torrents ->
+                val activeDownloads = records.count { it.status.isActive } + privateRecords.count { it.status.isActive }
                 val activeTorrents = torrents.count { it.status.isActive }
                 activeDownloads + activeTorrents
             }.collect { activeCount ->
@@ -217,10 +229,14 @@ class MainActivity : FragmentActivity() {
         setContent {
             val uiState by tabManager.state.collectAsState()
             val extState by extensionManager.state.collectAsState()
-            val dlRecords by downloadEngine.records.collectAsState()
-            val torrents by torrentEngine.torrents.collectAsState()
+            val publicDlRecords by downloadEngine.records.collectAsState()
+            val privateDlRecords by downloadEngine.privateRecords.collectAsState()
+            val allTorrents by torrentEngine.torrents.collectAsState()
             val isSpeaking by readAloud.isSpeaking.collectAsState()
             val activeTab = uiState.tabs.firstOrNull { it.id == uiState.activeTabId }
+            val inPrivateTab = activeTab?.isPrivate == true
+            val dlRecords = if (inPrivateTab) privateDlRecords else publicDlRecords
+            val torrents = allTorrents.filter { it.isPrivateTab == inPrivateTab }
 
             LaunchedEffect(uiState.toastMessage) {
                 uiState.toastMessage?.let { msg ->

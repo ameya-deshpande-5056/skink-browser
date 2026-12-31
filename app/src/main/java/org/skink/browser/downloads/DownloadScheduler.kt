@@ -7,7 +7,10 @@ import java.util.concurrent.ConcurrentHashMap
  * Named-queue scheduler with Main queue always present, priority ordering,
  * time/weekday execution windows, per-queue concurrency, and metered-network policy.
  */
-class DownloadScheduler(private val engine: DownloadEngine) {
+class DownloadScheduler(
+    private val engine: DownloadEngine,
+    private val store: DownloadStore? = null
+) {
 
     private val queueConcurrency = ConcurrentHashMap<String, Int>().apply {
         put("Main", 0) // 0 = unlimited (range 0..64)
@@ -19,16 +22,44 @@ class DownloadScheduler(private val engine: DownloadEngine) {
     @Volatile var meteredPolicy: MeteredNetworkPolicy = MeteredNetworkPolicy.ALLOW
     @Volatile var isNetworkMetered: Boolean = false
 
+    init {
+        store?.loadSchedulerState()?.let { state ->
+            state.queues.forEach { q ->
+                queueConcurrency[q.name] = q.concurrency.coerceIn(0, 64)
+                queueEnabled[q.name] = q.enabled
+            }
+            MeteredNetworkPolicy.entries.firstOrNull { it.name == state.meteredPolicy }?.let { meteredPolicy = it }
+            pending.addAll(state.pending.filterNot { it.isPrivateTab })
+            pending.sortByDescending { it.priority }
+            dispatchDue()
+        }
+    }
+
+    private fun persist() {
+        val s = store ?: return
+        runCatching {
+            s.saveSchedulerState(
+                SavedSchedulerState(
+                    pending = pending.filterNot { it.isPrivateTab }.toList(),
+                    queues = queueConcurrency.map { (name, conc) -> SavedQueueState(name, conc, queueEnabled[name] ?: true) },
+                    meteredPolicy = meteredPolicy.name
+                )
+            )
+        }
+    }
+
     fun queueNames(): List<String> = (queueConcurrency.keys + "Main").distinct().sorted()
 
     fun setQueueConcurrency(queueName: String, max: Int) {
         queueConcurrency[queueName] = max.coerceIn(0, 64)
+        persist()
     }
 
     fun getQueueConcurrency(queueName: String): Int = queueConcurrency[queueName] ?: 0
 
     fun setQueueEnabled(queueName: String, enabled: Boolean) {
         queueEnabled[queueName] = enabled
+        persist()
         if (enabled) dispatchDue()
     }
 
@@ -41,6 +72,7 @@ class DownloadScheduler(private val engine: DownloadEngine) {
         } else if (!metered) {
             dispatchDue()
         }
+        persist()
     }
 
     @Synchronized
@@ -50,6 +82,7 @@ class DownloadScheduler(private val engine: DownloadEngine) {
         queueEnabled.putIfAbsent(q, true)
         pending.add(request)
         pending.sortByDescending { it.priority }
+        persist()
         dispatchDue()
     }
 
@@ -64,11 +97,12 @@ class DownloadScheduler(private val engine: DownloadEngine) {
             if (req.scheduledAtMs > nowMs) continue
             if (!isAllowedAt(req, nowMs)) continue
             val limit = getQueueConcurrency(q)
-            val activeInQueue = engine.records.value.count {
+            val activeInQueue = engine.allRecords().count {
                 it.status.isActive && it.request.queueName.equals(q, ignoreCase = true)
             }
             if (limit > 0 && activeInQueue >= limit) continue
             it.remove()
+            persist()
             engine.enqueue(req)
         }
     }

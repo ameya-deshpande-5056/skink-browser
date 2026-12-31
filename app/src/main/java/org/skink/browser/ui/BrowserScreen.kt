@@ -1,6 +1,7 @@
 package org.skink.browser.ui
 
 import android.content.Intent
+import android.os.Environment
 import android.print.PrintManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -107,6 +108,8 @@ import org.skink.browser.data.BrowserStorage
 import org.skink.browser.downloads.DownloadEngine
 import org.skink.browser.downloads.DownloadRecord
 import org.skink.browser.downloads.DownloadScheduler
+import org.skink.browser.downloads.SiteGrabber
+import org.skink.browser.downloads.SiteGrabberOptions
 import org.skink.browser.extensions.ExtensionManager
 import org.skink.browser.extensions.ExtensionUiState
 import org.skink.browser.features.DataPortability
@@ -126,6 +129,7 @@ import org.skink.browser.ui.theme.SkinkSpacing
 import org.skink.browser.ui.theme.SkinkThemeTokens
 import org.skink.browser.update.AppUpdater
 import org.skink.browser.update.UpdateCheckResult
+import okhttp3.OkHttpClient
 import java.io.File
 
 private enum class ActiveSheet { NONE, TABS, BOOKMARKS, HISTORY, READING_LIST, EXTENSIONS, PASSWORDS }
@@ -561,6 +565,27 @@ fun BrowserScreen(
                                     text = { Text(if (activeTab?.desktopMode == true) "Mobile site" else "Desktop site") },
                                     leadingIcon = { Icon(Icons.Rounded.DesktopWindows, null) },
                                     onClick = { showMenu = false; tabManager.toggleDesktopMode() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Save site offline") },
+                                    leadingIcon = { Icon(Icons.Rounded.Download, null) },
+                                    onClick = {
+                                        showMenu = false
+                                        val pageUrl = activeTab?.url ?: return@DropdownMenuItem
+                                        if (!pageUrl.startsWith("http://") && !pageUrl.startsWith("https://")) return@DropdownMenuItem
+                                        val baseDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+                                        val outDir = File(baseDir, "sites")
+                                        scope.launch {
+                                            tabManager.showToast("Saving site pages…")
+                                            val result = SiteGrabber(OkHttpClient(), outDir)
+                                                .grab(pageUrl, SiteGrabberOptions(depth = 1, maxPages = 30, saveAssets = true))
+                                            result.onSuccess { r ->
+                                                tabManager.showToast("Saved ${r.savedPages.size} page(s) to Downloads/sites")
+                                            }.onFailure { e ->
+                                                tabManager.showToast("Site save failed: ${e.message ?: "unknown error"}")
+                                            }
+                                        }
+                                    }
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Add to reading list") },

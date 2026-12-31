@@ -13,6 +13,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -73,10 +74,46 @@ class DownloadEngine(
     private val defaultDownloadDir: File,
     private val scope: CoroutineScope,
     private val appContext: Context? = null,
-    private val onNotifyLowMemoryBufferShrink: ((String) -> Unit)? = null
+    private val onNotifyLowMemoryBufferShrink: ((String) -> Unit)? = null,
+    private val store: DownloadStore? = null
 ) {
     private val _records = MutableStateFlow<List<DownloadRecord>>(emptyList())
+    private val _privateRecords = MutableStateFlow<List<DownloadRecord>>(emptyList())
     val records: StateFlow<List<DownloadRecord>> = _records.asStateFlow()
+    val privateRecords: StateFlow<List<DownloadRecord>> = _privateRecords.asStateFlow()
+    @Volatile private var dirty = false
+
+    init {
+        store?.let { s ->
+            val saved = s.loadRecords().filterNot { it.request.isPrivateTab }
+            if (saved.isNotEmpty()) {
+                _records.value = saved
+                saved.filter { it.status.isActive }.forEach { rec ->
+                    scope.launch {
+                        delay(100)
+                        enqueue(rec.request.copy(existingId = rec.id))
+                    }
+                }
+            }
+            scope.launch {
+                while (isActive) {
+                    delay(1500)
+                    if (dirty) flushRecords()
+                }
+            }
+        }
+    }
+
+    fun allRecords(): List<DownloadRecord> = _records.value + _privateRecords.value
+
+    private fun findRecord(id: String): DownloadRecord? =
+        _records.value.firstOrNull { it.id == id } ?: _privateRecords.value.firstOrNull { it.id == id }
+
+    private fun flushRecords() {
+        val s = store ?: return
+        runCatching { s.saveRecords(_records.value) }
+        dirty = false
+    }
 
     val sessionBytesReceived = AtomicLong(0L)
     @Volatile var alternateSpeedLimitBps: Long = 0L
@@ -135,7 +172,7 @@ class DownloadEngine(
     fun cancel(id: String, deletePart: Boolean = true) {
         hlsJobs.remove(id)?.cancel()
         activeJobs.remove(id)?.cancel(CancellationException("Canceled"))
-        val rec = _records.value.firstOrNull { it.id == id }
+        val rec = findRecord(id)
         if (deletePart && rec != null) {
             File("${rec.targetPath}.part").delete()
         }
@@ -144,15 +181,18 @@ class DownloadEngine(
 
     fun removeRecord(id: String, deleteFile: Boolean = false) {
         cancel(id, deletePart = true)
-        val rec = _records.value.firstOrNull { it.id == id }
+        val rec = findRecord(id)
         if (deleteFile && rec != null) {
             File(rec.targetPath).delete()
         }
         _records.update { list -> list.filterNot { it.id == id } }
+        _privateRecords.update { list -> list.filterNot { it.id == id } }
+        dirty = true
+        flushRecords()
     }
 
     fun replaceExpiredUrlAndResume(id: String, newUrl: String) {
-        val rec = _records.value.firstOrNull { it.id == id } ?: return
+        val rec = findRecord(id) ?: return
         val updatedReq = rec.request.copy(url = newUrl, existingId = id)
         enqueue(updatedReq)
     }
@@ -162,6 +202,28 @@ class DownloadEngine(
         val job = scope.launch(Dispatchers.IO) {
             try {
                 updateRecord(id) { it.copy(status = DownloadStatus.CONNECTING, errorMessage = "") }
+                if (DashDownloader.isDashUrl(request.url)) {
+                    val dashTarget = DashDownloader.dashTargetFile(target)
+                    val dash = DashDownloader(buildHttpClient(request))
+                    val res = dash.download(
+                        manifestUrl = request.url,
+                        targetFile = dashTarget,
+                        stagingDir = File(target.parentFile, ".skink_dash_$id"),
+                        headers = request.headers
+                    ) { done ->
+                        updateRecord(id) { it.copy(status = DownloadStatus.DOWNLOADING, completedBytes = done) }
+                    }
+                    res.getOrThrow()
+                    updateRecord(id) {
+                        it.copy(
+                            status = DownloadStatus.COMPLETED,
+                            targetPath = dashTarget.absolutePath,
+                            completedBytes = dashTarget.length(),
+                            totalBytes = dashTarget.length()
+                        )
+                    }
+                    return@launch
+                }
                 if (request.url.contains(".m3u8", ignoreCase = true)) {
                     val hlsTarget = hlsTargetFile(target)
                     val hls = HlsDownloader(buildHttpClient(request))
@@ -599,16 +661,28 @@ class DownloadEngine(
     }
 
     private fun upsertRecord(record: DownloadRecord) {
-        _records.update { list ->
+        val target = if (record.request.isPrivateTab) _privateRecords else _records
+        target.update { list ->
             val idx = list.indexOfFirst { it.id == record.id }
             if (idx >= 0) list.toMutableList().apply { set(idx, record) }
             else listOf(record) + list
         }
+        dirty = true
+        if (record.request.isPrivateTab) return
+        flushRecords()
     }
 
     private fun updateRecord(id: String, transform: (DownloadRecord) -> DownloadRecord) {
-        _records.update { list ->
-            list.map { if (it.id == id) transform(it).copy(updatedAtMs = System.currentTimeMillis()) else it }
+        val before = findRecord(id)
+        fun apply(list: List<DownloadRecord>) = list.map {
+            if (it.id == id) transform(it).copy(updatedAtMs = System.currentTimeMillis()) else it
+        }
+        _records.update { apply(it) }
+        _privateRecords.update { apply(it) }
+        dirty = true
+        val after = findRecord(id)
+        if (after != null && (after.status != before?.status || after.errorMessage != before?.errorMessage)) {
+            flushRecords()
         }
     }
 
