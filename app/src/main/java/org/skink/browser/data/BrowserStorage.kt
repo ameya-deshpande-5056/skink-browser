@@ -98,6 +98,7 @@ data class BrowserSettings(
     val biometricLockPrivateTabs: Boolean = false,
     val closeOldTabsDays: Int = 0, // 0 = never
     val textScalePercent: Int = 100,
+    val onboardingCompleted: Boolean = false,
     val showStartPageShortcuts: Boolean = true,
     val startShortcuts: List<StartShortcut> = listOf(
         StartShortcut("DuckDuckGo", "https://duckduckgo.com"),

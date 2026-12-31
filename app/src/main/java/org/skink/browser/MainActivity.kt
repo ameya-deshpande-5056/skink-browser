@@ -28,12 +28,14 @@ import org.skink.browser.browser.TabManager
 import org.skink.browser.data.BrowserStorage
 import org.skink.browser.downloads.DownloadEngine
 import org.skink.browser.downloads.DownloadScheduler
+import org.skink.browser.downloads.DownloadService
 import org.skink.browser.extensions.ExtensionManager
 import org.skink.browser.features.KeystoreVault
 import org.skink.browser.features.ReadAloudController
 import org.skink.browser.features.SkinkWidgetProvider
 import org.skink.browser.torrent.TorrentEngine
 import org.skink.browser.ui.BrowserScreen
+import org.skink.browser.ui.screens.OnboardingScreen
 import org.skink.browser.ui.theme.SkinkTheme
 import org.skink.browser.update.AppUpdater
 import java.io.File
@@ -98,7 +100,7 @@ class MainActivity : FragmentActivity() {
         appUpdater = AppUpdater(applicationContext)
 
         val dlDir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: File(filesDir, "Downloads")
-        downloadEngine = DownloadEngine(dlDir, lifecycleScope) { msg ->
+        downloadEngine = DownloadEngine(dlDir, lifecycleScope, applicationContext) { msg ->
             runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() }
         }
         downloadScheduler = DownloadScheduler(downloadEngine)
@@ -121,6 +123,26 @@ class MainActivity : FragmentActivity() {
             vault = vault,
             scope = lifecycleScope,
             onInstallXpiUrl = { uri -> extMgr.installFromUri(uri) },
+            onExternalDownload = { req ->
+                downloadScheduler.schedule(req)
+                val svc = Intent(this, DownloadService::class.java).apply {
+                    putExtra(DownloadService.EXTRA_ACTIVE_COUNT, 1)
+                    putExtra(DownloadService.EXTRA_SUMMARY, "Downloading ${req.pageTitle.ifBlank { req.url }}")
+                }
+                ContextCompat.startForegroundService(this, svc)
+                runOnUiThread {
+                    Toast.makeText(this, "Download started", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onExternalMagnet = { magnet, isPrivate ->
+                if (!isPrivate && !torrentEngine.policy.askBeforeAdding) {
+                    torrentEngine.addMagnet(magnet, isPrivateTab = false)
+                } else {
+                    runOnUiThread {
+                        Toast.makeText(this, "Open Downloads to confirm magnet link", Toast.LENGTH_LONG).show()
+                    }
+                }
+            },
             onRequestFileUpload = { mimeTypes, multiple, cb ->
                 pendingFileCallback = cb
                 val types = mimeTypes?.takeIf { it.isNotEmpty() } ?: arrayOf("*/*")
@@ -180,46 +202,53 @@ class MainActivity : FragmentActivity() {
                 darkModeOption = uiState.settings.darkMode,
                 isPrivateTab = activeTab?.isPrivate == true
             ) {
-                BrowserScreen(
-                    uiState = uiState,
-                    extState = extState,
-                    dlRecords = dlRecords,
-                    torrents = torrents,
-                    isSpeaking = isSpeaking,
-                    activeSession = tabManager.getActiveSession(),
-                    tabManager = tabManager,
-                    extensionManager = extensionManager,
-                    downloadEngine = downloadEngine,
-                    downloadScheduler = downloadScheduler,
-                    torrentEngine = torrentEngine,
-                    readAloud = readAloud,
-                    appUpdater = appUpdater,
-                    storage = storage,
-                    onPickXpiFile = {
-                        pendingXpiCallback = { uri -> if (uri != null) extensionManager.installFromUri(uri) }
-                        xpiPickerLauncher.launch(arrayOf("application/x-xpinstall", "application/zip", "*/*"))
-                    },
-                    onPickTorrentFile = {
-                        pendingTorrentCallback = { uri ->
-                            if (uri != null) {
-                                val tmp = File(cacheDir, "picked_${System.currentTimeMillis()}.torrent")
-                                contentResolver.openInputStream(uri)?.use { inp -> tmp.outputStream().use { inp.copyTo(it) } }
-                                torrentEngine.addTorrentFile(tmp, isPrivateTab = activeTab?.isPrivate == true)
+                if (!uiState.settings.onboardingCompleted) {
+                    OnboardingScreen(
+                        onRequestPermissions = { perms -> permLauncher.launch(perms) },
+                        onFinish = { tabManager.updateSettings { it.copy(onboardingCompleted = true) } }
+                    )
+                } else {
+                    BrowserScreen(
+                        uiState = uiState,
+                        extState = extState,
+                        dlRecords = dlRecords,
+                        torrents = torrents,
+                        isSpeaking = isSpeaking,
+                        activeSession = tabManager.getActiveSession(),
+                        tabManager = tabManager,
+                        extensionManager = extensionManager,
+                        downloadEngine = downloadEngine,
+                        downloadScheduler = downloadScheduler,
+                        torrentEngine = torrentEngine,
+                        readAloud = readAloud,
+                        appUpdater = appUpdater,
+                        storage = storage,
+                        onPickXpiFile = {
+                            pendingXpiCallback = { uri -> if (uri != null) extensionManager.installFromUri(uri) }
+                            xpiPickerLauncher.launch(arrayOf("application/x-xpinstall", "application/zip", "*/*"))
+                        },
+                        onPickTorrentFile = {
+                            pendingTorrentCallback = { uri ->
+                                if (uri != null) {
+                                    val tmp = File(cacheDir, "picked_${System.currentTimeMillis()}.torrent")
+                                    contentResolver.openInputStream(uri)?.use { inp -> tmp.outputStream().use { inp.copyTo(it) } }
+                                    torrentEngine.addTorrentFile(tmp, isPrivateTab = activeTab?.isPrivate == true)
+                                }
                             }
+                            torrentPickerLauncher.launch(arrayOf("application/x-bittorrent", "*/*"))
+                        },
+                        onVoiceSearch = {
+                            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                            }
+                            runCatching { voiceSearchLauncher.launch(intent) }
+                                .onFailure { tabManager.showToast("Voice search unavailable") }
+                        },
+                        onRequestPrivateUnlock = { onUnlocked ->
+                            promptBiometricUnlock(onUnlocked)
                         }
-                        torrentPickerLauncher.launch(arrayOf("application/x-bittorrent", "*/*"))
-                    },
-                    onVoiceSearch = {
-                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                        }
-                        runCatching { voiceSearchLauncher.launch(intent) }
-                            .onFailure { tabManager.showToast("Voice search unavailable") }
-                    },
-                    onRequestPrivateUnlock = { onUnlocked ->
-                        promptBiometricUnlock(onUnlocked)
-                    }
-                )
+                    )
+                }
             }
         }
     }

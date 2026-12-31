@@ -1,6 +1,11 @@
 package org.skink.browser.downloads
 
+import android.content.ContentValues
+import android.content.Context
+import android.os.Build
+import android.os.Environment
 import android.os.StatFs
+import android.provider.MediaStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -67,6 +72,7 @@ class TokenBucketRateLimiter(@Volatile var bytesPerSecond: Long) {
 class DownloadEngine(
     private val defaultDownloadDir: File,
     private val scope: CoroutineScope,
+    private val appContext: Context? = null,
     private val onNotifyLowMemoryBufferShrink: ((String) -> Unit)? = null
 ) {
     private val _records = MutableStateFlow<List<DownloadRecord>>(emptyList())
@@ -362,6 +368,7 @@ class DownloadEngine(
             partFile.copyTo(finalTarget, overwrite = true)
             partFile.delete()
         }
+        publishToMediaStoreIfNeeded(finalTarget)
         updateRecord(id) {
             it.copy(
                 status = DownloadStatus.COMPLETED,
@@ -480,6 +487,27 @@ class DownloadEngine(
                 locationHeader = resp.header("Location").orEmpty(),
                 body = resp.body.string()
             )
+        }
+    }
+
+    private fun publishToMediaStoreIfNeeded(file: File) {
+        val ctx = appContext ?: return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        runCatching {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, file.name)
+                put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val resolver = ctx.contentResolver
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return
+            resolver.openOutputStream(uri)?.use { out ->
+                file.inputStream().use { it.copyTo(out) }
+            }
+            values.clear()
+            values.put(MediaStore.Downloads.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
         }
     }
 

@@ -31,9 +31,11 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.MediaSession
 import org.mozilla.geckoview.StorageController
+import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebNotification
 import org.mozilla.geckoview.WebNotificationDelegate
 import org.mozilla.geckoview.WebRequestError
+import org.mozilla.geckoview.WebResponse
 import org.skink.browser.MainActivity
 import org.skink.browser.R
 import org.skink.browser.SkinkApplication
@@ -45,6 +47,8 @@ import org.skink.browser.data.ReadingListEntry
 import org.skink.browser.data.SavedSession
 import org.skink.browser.data.SavedTab
 import org.skink.browser.data.SiteSettingEntry
+import org.skink.browser.downloads.DownloadCategories
+import org.skink.browser.downloads.DownloadRequest
 import org.skink.browser.features.AutofillVaultData
 import org.skink.browser.features.KeystoreVault
 import org.skink.browser.features.SavedCredential
@@ -107,6 +111,8 @@ class TabManager(
     private val vault: KeystoreVault,
     private val scope: CoroutineScope,
     private val onInstallXpiUrl: ((Uri) -> Unit),
+    private val onExternalDownload: ((DownloadRequest) -> Unit),
+    private val onExternalMagnet: ((String, Boolean) -> Unit),
     private val onRequestFileUpload: ((Array<String>?, Boolean, (Array<Uri>?) -> Unit) -> Unit),
     private val onRequestAndroidPermissions: ((Array<String>, (Boolean) -> Unit) -> Unit),
     private val onRuntimeSettingsChanged: ((BrowserSettings) -> Unit)
@@ -132,7 +138,42 @@ class TabManager(
 
     init {
         attachRuntimeDelegates()
+        installBuiltInCaptureExtension()
         restoreOrCreateInitialTab()
+    }
+
+    private fun installBuiltInCaptureExtension() {
+        runtime.webExtensionController
+            .installBuiltIn("resource://android/assets/extensions/skink-capture/")
+            .accept { ext ->
+                ext?.setMessageDelegate(object : WebExtension.MessageDelegate {
+                    override fun onMessage(
+                        nativeApp: String,
+                        message: Any,
+                        sender: WebExtension.MessageSender
+                    ): GeckoResult<Any>? {
+                        val obj = message as? org.json.JSONObject ?: return null
+                        val url = obj.optString("url")
+                        if (url.isBlank()) return null
+                        val activePrivate = _state.value.tabs.firstOrNull { it.id == _state.value.activeTabId }?.isPrivate == true
+                        if (url.startsWith("magnet:?", ignoreCase = true)) {
+                            onExternalMagnet(url, activePrivate)
+                            return null
+                        }
+                        val headers = mutableMapOf<String, String>()
+                        obj.optString("referrer").takeIf { it.isNotBlank() }?.let { headers["Referer"] = it }
+                        onExternalDownload(
+                            DownloadRequest(
+                                url = url,
+                                pageTitle = obj.optString("pageTitle"),
+                                headers = headers,
+                                isPrivateTab = activePrivate
+                            )
+                        )
+                        return null
+                    }
+                }, "skink_capture")
+            }
     }
 
     private fun attachRuntimeDelegates() {
@@ -197,6 +238,29 @@ class TabManager(
         }
         persistSession()
         return id
+    }
+
+    private fun createPendingSessionTab(url: String, isPrivate: Boolean): GeckoSession {
+        val id = UUID.randomUUID().toString()
+        val settings = GeckoSessionSettings.Builder()
+            .usePrivateMode(isPrivate)
+            .useTrackingProtection(_state.value.settings.trackingProtectionEnabled)
+            .build()
+        val session = GeckoSession(settings)
+        attachDelegates(id, session, isPrivate)
+        sessions[id] = session
+        _state.update { s ->
+            s.copy(
+                tabs = s.tabs + TabUiState(
+                    id = id,
+                    url = url,
+                    title = if (isPrivate) "Private tab" else "New tab",
+                    isPrivate = isPrivate
+                ),
+                activeTabId = id
+            )
+        }
+        return session
     }
 
     private fun createSessionTab(
@@ -279,8 +343,9 @@ class TabManager(
             }
 
             override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession> {
-                val newId = newTab(url = uri, isPrivate = isPrivate)
-                return GeckoResult.fromValue(sessions[newId])
+                // GeckoView requires an UNOPENED GeckoSession from onNewSession; GeckoView opens & loads it.
+                val pending = createPendingSessionTab(url = uri, isPrivate = isPrivate)
+                return GeckoResult.fromValue(pending)
             }
 
             override fun onLoadError(
@@ -318,6 +383,27 @@ class TabManager(
 
             override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
                 _state.update { it.copy(isFullscreen = fullScreen) }
+            }
+
+            override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
+                val uri = response.uri
+                if (uri.startsWith("magnet:?", ignoreCase = true)) {
+                    onExternalMagnet(uri, isPrivate)
+                    return
+                }
+                val contentLength = response.headers["Content-Length"]?.toLongOrNull() ?: -1L
+                val disposition = response.headers["Content-Disposition"].orEmpty()
+                val suggested = Regex("""filename\*?=(?:UTF-8''|")?([^";]+)""", RegexOption.IGNORE_CASE)
+                    .find(disposition)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                val safeName = if (suggested.isNotBlank()) DownloadCategories.safeSuggestedFilename(suggested) else ""
+                onExternalDownload(
+                    DownloadRequest(
+                        url = uri,
+                        pageTitle = safeName,
+                        expectedTotalBytes = contentLength,
+                        isPrivateTab = isPrivate
+                    )
+                )
             }
         }
 
