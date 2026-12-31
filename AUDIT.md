@@ -104,6 +104,30 @@
 - **Evidence:** `AssistChip` in `BrowserScreen` has no 48 dp minimum; `ui/DownloadsSheet.kt` was unused duplicate UI.
 - **Fix:** Chip uses `sizeIn(minHeight = 48.dp)` token; removed dead `DownloadsSheet.kt`.
 
+### DEF-15 — Download records and queues lived only in RAM; crash recovery was absent (P2, fixed)
+- **Area:** Downloads / durability.
+- **Evidence:** `DownloadScheduler.pending` and `DownloadEngine._records` were not persisted; app restart lost the list and interrupted transfers. `DownloadStore.kt` did not exist.
+- **Fix:** Added `DownloadStore` (atomic JSON for records in `downloads.json` and scheduler state in `download_scheduler.json`), `@Serializable` annotations on `DownloadRequest`/`DownloadRecord`/`DownloadStatus`/`FileConflictPolicy`/`SegmentInfo`/`CookieRecord`. Engine loads records on start and re-enqueues `QUEUED`/`CONNECTING`/`DOWNLOADING` transfers; scheduler restores queues, pending items, and metered policy. Progress updates save periodically (1.5 s debounce), status/error changes save at once.
+- **Tests:** `DownloadStoreTest` (3 tests: record round trip, scheduler state round trip, private pending filtered) and `DashAndGrabberTest.downloadRecord_serializesForPersistence`.
+
+### DEF-16 — Downloads from private tabs appeared in the normal list and were persisted (P2, fixed)
+- **Area:** Privacy.
+- **Evidence:** `DownloadRecord.request.isPrivateTab` existed but the engine kept one list and never filtered on save.
+- **Fix:** Engine now keeps a public list and a private list (`records` / `privateRecords`). Normal tabs show public downloads; private tabs show private downloads. `DownloadStore` and scheduler persistence exclude private items. Torrent list is filtered the same way in `MainActivity`.
+- **Tests:** `DownloadStoreTest.records_roundTripButNeverPersistPrivateDownloads`, `DownloadStoreTest.scheduler_dropsPrivatePendingOnLoad`.
+
+### DEF-17 — DASH (`.mpd`) downloads were downloaded as a plain file (P2, fixed)
+- **Area:** Download manager / adaptive media.
+- **Evidence:** `DownloadEngine` only special-cased `.m3u8`; no DASH parser or downloader existed.
+- **Fix:** Added `DashManifestParser` (SegmentTemplate `$Number$`/`$Time$`/`$RepresentationID$`/`$Bandwidth$` with format width, SegmentTimeline, constant duration, SegmentList, BaseURL hierarchy, DRM refusal via `ContentProtection`) and `DashDownloader` (best video + best audio, init segments, concurrent segment fetch, FFmpeg lossless mux, `.mp4` target). `DownloadEngine` routes `.mpd` URLs through it.
+- **Tests:** `DashAndGrabberTest` (parser/track selection/template URLs/SegmentList/DRM refusal/URL detection). Native remux path UNVERIFIED on device.
+
+### DEF-18 — Site grabber was missing (P2, fixed, static mode only)
+- **Area:** Download manager / site capture.
+- **Evidence:** `PARITY.md` lists `SiteGrabber.kt`; no file existed.
+- **Fix:** Added `SiteGrabber` with same-origin BFS crawl by depth, page cap, path-traversal-safe file mapping, link and asset discovery (`href`, `src`, `srcset`), progress callback, and a "Save site offline" menu entry in `BrowserScreen` that saves up to 30 pages to `Downloads/sites`. **JS-rendered DOM capture is not implemented** because GeckoView 162 exposes no script-evaluation API on `GeckoSession`, and there is no app-to-extension message channel; `jsRendered` reports this flag.
+- **Tests:** `DashAndGrabberTest.siteGrabber_extractsSameOriginLinksAndAssets`.
+
 ---
 
 ## Open Defects
@@ -111,8 +135,7 @@
 | ID | Area | Severity | Evidence | Standard | Proposed fix | Effort |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | O-01 | Downloads | P2 | `DownloadEngine.kt`: `proxyUrl`, `dohUrl`, `username`/`password`, `insecureSkipSslVerification`, `maxRetries`/`Retry-After`, `maximumRedirects`, `perHostConnectionLimit`, cross-origin header stripping, dynamic segmentation toggle, and resumed segment layout are declared in `DownloadRequest` but not used. Segmented pause/resume restarts from zero. | PARITY.md §1 | Implement each item in `runHttpTransfer` with a local HTTP test. | L |
-| O-02 | Downloads | P2 | `BrowserStorage` has no download record persistence; `DownloadScheduler.pending` and active records live only in RAM. App restart loses the list and interrupted transfers are not re-queued. | PARITY.md §2 crash recovery | Add a JSON/SQLite download store and requeue on start. | L |
-| O-03 | Downloads | P2 | DASH/`.mpd` is listed as supported but `DownloadEngine` only special-cases `.m3u8`; `.mpd` is downloaded as a plain file. No `MediaDownloader` exists. | PARITY.md §4 | Add a DASH manifest parser + FFmpeg mux path. | M |
+| O-03 | Downloads | P2 | DASH downloader covers SegmentTemplate, SegmentTimeline, SegmentList and single-file BaseURL, but not `SegmentBase` byte-range representations, multi-Period manifests, or subtitle tracks. | PARITY.md §4 | Extend parser for SegmentBase and multi-Period, map subtitle AdaptationSets. | M |
 | O-04 | Downloads | P2 | `publishToMediaStoreIfNeeded` copies completed files into `MediaStore Downloads/` but keeps the app-private copy too, duplicating storage and confusing "Open with". | Storage hygiene | Move (or expose via MediaStore URI only) and handle API 26–28 path. | S |
 | O-05 | Browser | P2 | `onLoadRequest` does not intercept non-web schemes (`intent:`, `mailto:`, `tel:`, custom app links), so links open as errors in GeckoView. No default-browser/custom-tab handling. | Intent handling | Route recognized external schemes via `Intent.ACTION_VIEW` after user confirmation. | M |
 | O-06 | Browser | P2 | `MainActivity` has no `ACTION_SEND`/`ACTION_WEB_SEARCH` handling; shared text cannot open in Skink. | Sharing | Add intent filters + handler. | S |
@@ -127,8 +150,7 @@
 
 ## Missing Features (not defects; require decision or larger work)
 
-- DASH/adaptive media download (`MediaDownloader.kt` absent) — required by brief (`PARITY.md` §4).
-- Site grabber (`SiteGrabber.kt` absent) — listed in `PARITY.md` §4.
+- Site grabber JS-rendered mode (static mode is implemented; GeckoView has no JS evaluation API for this path).
 - D2 post-download intent, D3 native messaging beyond capture, per-queue UI, domain-rule UI, speed-limit UI, session quota UI, schedule windows UI — engine scaffolding exists, UI absent.
 - Encrypted local backup/restore UI (crypto exists and is tested in `DataPortabilityTest`).
 - Bookmark HTML / password CSV import UI.
@@ -149,9 +171,9 @@
 
 | Metric | Before | After |
 | :--- | :--- | :--- |
-| Unit tests | 32 passing | 35 passing (3 new) |
+| Unit tests | 32 passing | 43 passing (11 new) |
 | Lint | 0 errors | 0 errors |
 | Debug build | PASS | PASS |
 | Device install | not tested | BLOCKED (device restriction) |
 | Files removed | — | 1 dead file (`DownloadsSheet.kt`) |
-| Fixed defects | — | 3 × P1, 11 × P2/P3 |
+| Fixed defects | — | 3 × P1, 15 × P2/P3 |
