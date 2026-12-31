@@ -1,0 +1,30 @@
+{
+  "manifest_version": 2,
+  "name": "Skink Download Capture",
+  "version": "1.0",
+  "description": "Pre-download attachment & media capture for Skink",
+  "permissions": [
+    "webRequest",
+    "webRequestBlocking",
+    "cookies",
+    "nativeMessaging",
+    "geckoViewAddons",
+    "<all_urls>"
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "capture@skink.browser"
+    }
+  },
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content_bridge.js"],
+      "all_frames": true,
+      "run_at": "document_start"
+    }
+  ]
+}

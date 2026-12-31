@@ -1,0 +1,112 @@
+package org.skink.browser
+
+import android.app.Application
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.os.Build
+import org.mozilla.geckoview.ContentBlocking
+import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.GeckoRuntimeSettings
+import org.skink.browser.data.BrowserSettings
+import org.skink.browser.data.BrowserStorage
+import org.skink.browser.data.DohOption
+import org.skink.browser.data.HttpsOnlyOption
+
+/**
+ * Application entry point holding the single shared [GeckoRuntime] instance.
+ */
+class SkinkApplication : Application() {
+
+    val geckoRuntime: GeckoRuntime by lazy {
+        val saved = BrowserStorage(this).loadSettings()
+        val contentBlocking = ContentBlocking.Settings.Builder()
+            .antiTracking(ContentBlocking.AntiTracking.STRICT)
+            .safeBrowsing(
+                ContentBlocking.SafeBrowsing.MALWARE or
+                    ContentBlocking.SafeBrowsing.UNWANTED or
+                    ContentBlocking.SafeBrowsing.HARMFUL or
+                    ContentBlocking.SafeBrowsing.PHISHING
+            )
+            .strictSocialTrackingProtection(true)
+            .build()
+
+        val builder = GeckoRuntimeSettings.Builder()
+            .javaScriptEnabled(true)
+            .contentBlocking(contentBlocking)
+            .preferredColorScheme(GeckoRuntimeSettings.COLOR_SCHEME_SYSTEM)
+            .globalPrivacyControlEnabled(saved.gpcEnabled)
+            .allowInsecureConnections(mapHttpsOnly(saved.httpsOnly))
+            .fontSizeFactor(saved.textScalePercent / 100f)
+            .consoleOutput(BuildConfig.DEBUG)
+
+        val runtime = GeckoRuntime.create(this, builder.build())
+        applyDohSettings(runtime.settings, saved)
+        createNotificationChannels()
+        runtime
+    }
+
+    fun applyRuntimeSettings(settings: BrowserSettings) {
+        val rs = geckoRuntime.settings
+        rs.setGlobalPrivacyControl(settings.gpcEnabled)
+        rs.allowInsecureConnections = mapHttpsOnly(settings.httpsOnly)
+        rs.fontSizeFactor = settings.textScalePercent / 100f
+        applyDohSettings(rs, settings)
+    }
+
+    private fun mapHttpsOnly(opt: HttpsOnlyOption): Int = when (opt) {
+        HttpsOnlyOption.OFF -> GeckoRuntimeSettings.ALLOW_ALL
+        HttpsOnlyOption.PRIVATE_ONLY -> GeckoRuntimeSettings.HTTPS_ONLY_PRIVATE
+        HttpsOnlyOption.ALL -> GeckoRuntimeSettings.HTTPS_ONLY
+    }
+
+    private fun applyDohSettings(rs: GeckoRuntimeSettings, s: BrowserSettings) {
+        when (s.dohOption) {
+            DohOption.OFF -> {
+                rs.setTrustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_OFF)
+            }
+            DohOption.CLOUDFLARE -> {
+                rs.setTrustedRecursiveResolverUri("https://mozilla.cloudflare-dns.com/dns-query")
+                rs.setTrustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_ONLY)
+            }
+            DohOption.QUAD9 -> {
+                rs.setTrustedRecursiveResolverUri("https://dns.quad9.net/dns-query")
+                rs.setTrustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_ONLY)
+            }
+            DohOption.GOOGLE -> {
+                rs.setTrustedRecursiveResolverUri("https://dns.google/dns-query")
+                rs.setTrustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_ONLY)
+            }
+            DohOption.CUSTOM -> {
+                if (s.dohCustomUrl.startsWith("https://")) {
+                    rs.setTrustedRecursiveResolverUri(s.dohCustomUrl)
+                    rs.setTrustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_ONLY)
+                }
+            }
+        }
+    }
+
+    private fun createNotificationChannels() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(NotificationManager::class.java) ?: return
+            nm.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_WEB_NOTIFICATIONS,
+                    "Web Notifications",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                )
+            )
+            nm.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_DOWNLOADS,
+                    "Downloads",
+                    NotificationManager.IMPORTANCE_LOW
+                )
+            )
+        }
+    }
+
+    companion object {
+        const val CHANNEL_WEB_NOTIFICATIONS = "skink_web_notifications"
+        const val CHANNEL_DOWNLOADS = "skink_downloads"
+    }
+}

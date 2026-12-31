@@ -1,0 +1,303 @@
+package org.skink.browser
+
+import android.app.PictureInPictureParams
+import android.content.ComponentCallbacks2
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.speech.RecognizerIntent
+import android.util.Rational
+import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.biometric.BiometricPrompt
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.lifecycleScope
+import org.skink.browser.browser.TabManager
+import org.skink.browser.data.BrowserStorage
+import org.skink.browser.downloads.DownloadEngine
+import org.skink.browser.downloads.DownloadScheduler
+import org.skink.browser.extensions.ExtensionManager
+import org.skink.browser.features.KeystoreVault
+import org.skink.browser.features.ReadAloudController
+import org.skink.browser.features.SkinkWidgetProvider
+import org.skink.browser.torrent.TorrentEngine
+import org.skink.browser.ui.BrowserScreen
+import org.skink.browser.ui.theme.SkinkTheme
+import org.skink.browser.update.AppUpdater
+import java.io.File
+
+class MainActivity : FragmentActivity() {
+
+    private lateinit var tabManager: TabManager
+    private lateinit var extensionManager: ExtensionManager
+    private lateinit var readAloud: ReadAloudController
+    private lateinit var appUpdater: AppUpdater
+    private lateinit var storage: BrowserStorage
+    private lateinit var downloadEngine: DownloadEngine
+    private lateinit var downloadScheduler: DownloadScheduler
+    private lateinit var torrentEngine: TorrentEngine
+
+    private var pendingFileCallback: ((Array<Uri>?) -> Unit)? = null
+    private var pendingPermCallback: ((Boolean) -> Unit)? = null
+    private var pendingXpiCallback: ((Uri?) -> Unit)? = null
+    private var pendingTorrentCallback: ((Uri?) -> Unit)? = null
+
+    private val singleFileLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        pendingFileCallback?.invoke(uri?.let { arrayOf(it) })
+        pendingFileCallback = null
+    }
+
+    private val multiFileLauncher = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        pendingFileCallback?.invoke(uris.takeIf { it.isNotEmpty() }?.toTypedArray())
+        pendingFileCallback = null
+    }
+
+    private val xpiPickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        pendingXpiCallback?.invoke(uri)
+        pendingXpiCallback = null
+    }
+
+    private val torrentPickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        pendingTorrentCallback?.invoke(uri)
+        pendingTorrentCallback = null
+    }
+
+    private val voiceSearchLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        if (!spoken.isNullOrBlank()) {
+            tabManager.loadInput(spoken)
+        }
+    }
+
+    private val permLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+        pendingPermCallback?.invoke(results.values.all { it })
+        pendingPermCallback = null
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+
+        val app = application as SkinkApplication
+        val runtime = app.geckoRuntime
+        storage = BrowserStorage(applicationContext)
+        val vault = KeystoreVault(applicationContext)
+        readAloud = ReadAloudController(applicationContext)
+        appUpdater = AppUpdater(applicationContext)
+
+        val dlDir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: File(filesDir, "Downloads")
+        downloadEngine = DownloadEngine(dlDir, lifecycleScope) { msg ->
+            runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() }
+        }
+        downloadScheduler = DownloadScheduler(downloadEngine)
+        torrentEngine = TorrentEngine(dlDir, lifecycleScope)
+
+        val cm = getSystemService(ConnectivityManager::class.java)
+        cm?.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                val metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                downloadScheduler.updateNetworkMetered(metered)
+                torrentEngine.updateNetworkMetered(metered)
+            }
+        })
+
+        lateinit var extMgr: ExtensionManager
+        tabManager = TabManager(
+            appContext = applicationContext,
+            runtime = runtime,
+            storage = storage,
+            vault = vault,
+            scope = lifecycleScope,
+            onInstallXpiUrl = { uri -> extMgr.installFromUri(uri) },
+            onRequestFileUpload = { mimeTypes, multiple, cb ->
+                pendingFileCallback = cb
+                val types = mimeTypes?.takeIf { it.isNotEmpty() } ?: arrayOf("*/*")
+                if (multiple) multiFileLauncher.launch(types) else singleFileLauncher.launch(types)
+            },
+            onRequestAndroidPermissions = { perms, cb ->
+                val missing = perms.filter {
+                    ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+                }
+                if (missing.isEmpty()) cb(true) else {
+                    pendingPermCallback = cb
+                    permLauncher.launch(missing.toTypedArray())
+                }
+            },
+            onRuntimeSettingsChanged = { settings -> app.applyRuntimeSettings(settings) }
+        )
+
+        extMgr = ExtensionManager(
+            runtime = runtime,
+            onOpenTab = { url ->
+                val id = tabManager.newTab(url = url)
+                tabManager.getActiveSession()!!
+            },
+            onCloseTab = { session ->
+                val match = tabManager.state.value.tabs.firstOrNull { it.id == tabManager.state.value.activeTabId }
+                if (match != null) tabManager.closeTab(match.id)
+            }
+        )
+        extensionManager = extMgr
+
+        handleIncomingIntent(intent)
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (!tabManager.goBack()) {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                    isEnabled = true
+                }
+            }
+        })
+
+        setContent {
+            val uiState by tabManager.state.collectAsState()
+            val extState by extensionManager.state.collectAsState()
+            val dlRecords by downloadEngine.records.collectAsState()
+            val torrents by torrentEngine.torrents.collectAsState()
+            val isSpeaking by readAloud.isSpeaking.collectAsState()
+            val activeTab = uiState.tabs.firstOrNull { it.id == uiState.activeTabId }
+
+            uiState.toastMessage?.let { msg ->
+                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                tabManager.clearToast()
+            }
+
+            SkinkTheme(
+                darkModeOption = uiState.settings.darkMode,
+                isPrivateTab = activeTab?.isPrivate == true
+            ) {
+                BrowserScreen(
+                    uiState = uiState,
+                    extState = extState,
+                    dlRecords = dlRecords,
+                    torrents = torrents,
+                    isSpeaking = isSpeaking,
+                    activeSession = tabManager.getActiveSession(),
+                    tabManager = tabManager,
+                    extensionManager = extensionManager,
+                    downloadEngine = downloadEngine,
+                    downloadScheduler = downloadScheduler,
+                    torrentEngine = torrentEngine,
+                    readAloud = readAloud,
+                    appUpdater = appUpdater,
+                    storage = storage,
+                    onPickXpiFile = {
+                        pendingXpiCallback = { uri -> if (uri != null) extensionManager.installFromUri(uri) }
+                        xpiPickerLauncher.launch(arrayOf("application/x-xpinstall", "application/zip", "*/*"))
+                    },
+                    onPickTorrentFile = {
+                        pendingTorrentCallback = { uri ->
+                            if (uri != null) {
+                                val tmp = File(cacheDir, "picked_${System.currentTimeMillis()}.torrent")
+                                contentResolver.openInputStream(uri)?.use { inp -> tmp.outputStream().use { inp.copyTo(it) } }
+                                torrentEngine.addTorrentFile(tmp, isPrivateTab = activeTab?.isPrivate == true)
+                            }
+                        }
+                        torrentPickerLauncher.launch(arrayOf("application/x-bittorrent", "*/*"))
+                    },
+                    onVoiceSearch = {
+                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                        }
+                        runCatching { voiceSearchLauncher.launch(intent) }
+                            .onFailure { tabManager.showToast("Voice search unavailable") }
+                    },
+                    onRequestPrivateUnlock = { onUnlocked ->
+                        promptBiometricUnlock(onUnlocked)
+                    }
+                )
+            }
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (tabManager.state.value.hasActiveMedia && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val params = PictureInPictureParams.Builder()
+                .setAspectRatio(Rational(16, 9))
+                .build()
+            enterPictureInPictureMode(params)
+        }
+    }
+
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            tabManager.unloadInactiveTabs()
+            downloadEngine.shrinkBuffersForMemoryPressure()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        tabManager.persistSession()
+    }
+
+    override fun onDestroy() {
+        readAloud.stop()
+        if (isFinishing && tabManager.state.value.settings.clearDataOnExit) {
+            tabManager.clearAllBrowsingData()
+        }
+        super.onDestroy()
+    }
+
+    private fun promptBiometricUnlock(onUnlocked: () -> Unit) {
+        val executor = ContextCompat.getMainExecutor(this)
+        val prompt = BiometricPrompt(
+            this,
+            executor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    tabManager.unlockPrivateTabs()
+                    onUnlocked()
+                }
+            }
+        )
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("Unlock Private Tabs")
+            .setSubtitle("Authenticate to view private browsing tabs")
+            .setAllowedAuthenticators(
+                androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                    androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
+            )
+            .build()
+        prompt.authenticate(info)
+    }
+
+    internal fun currentUiStateForTest() = tabManager.state.value
+    internal fun openUrlForTest(url: String) = tabManager.newTab(url = url, isPrivate = false)
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        when (intent?.action) {
+            Intent.ACTION_VIEW -> {
+                val uri = intent.dataString ?: return
+                if (uri.startsWith("http://") || uri.startsWith("https://")) {
+                    tabManager.newTab(url = uri, isPrivate = false)
+                }
+            }
+            SkinkWidgetProvider.ACTION_FOCUS_SEARCH -> {
+                tabManager.newTab(url = "about:blank", isPrivate = false)
+            }
+        }
+    }
+}

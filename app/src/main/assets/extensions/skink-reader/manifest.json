@@ -1,0 +1,19 @@
+{
+  "manifest_version": 2,
+  "name": "Skink Reader",
+  "version": "1.0",
+  "description": "On-demand clean reader extraction for Skink Browser",
+  "permissions": ["activeTab"],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "reader@skink.browser"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["reader.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

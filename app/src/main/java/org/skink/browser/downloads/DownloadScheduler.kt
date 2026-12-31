@@ -1,0 +1,96 @@
+package org.skink.browser.downloads
+
+import java.util.Calendar
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Named-queue scheduler with Main queue always present, priority ordering,
+ * time/weekday execution windows, per-queue concurrency, and metered-network policy.
+ */
+class DownloadScheduler(private val engine: DownloadEngine) {
+
+    private val queueConcurrency = ConcurrentHashMap<String, Int>().apply {
+        put("Main", 0) // 0 = unlimited (range 0..64)
+    }
+    private val queueEnabled = ConcurrentHashMap<String, Boolean>().apply {
+        put("Main", true)
+    }
+    private val pending = mutableListOf<DownloadRequest>()
+    @Volatile var meteredPolicy: MeteredNetworkPolicy = MeteredNetworkPolicy.ALLOW
+    @Volatile var isNetworkMetered: Boolean = false
+
+    fun queueNames(): List<String> = (queueConcurrency.keys + "Main").distinct().sorted()
+
+    fun setQueueConcurrency(queueName: String, max: Int) {
+        queueConcurrency[queueName] = max.coerceIn(0, 64)
+    }
+
+    fun getQueueConcurrency(queueName: String): Int = queueConcurrency[queueName] ?: 0
+
+    fun setQueueEnabled(queueName: String, enabled: Boolean) {
+        queueEnabled[queueName] = enabled
+        if (enabled) dispatchDue()
+    }
+
+    fun isQueueEnabled(queueName: String): Boolean = queueEnabled[queueName] ?: true
+
+    fun updateNetworkMetered(metered: Boolean) {
+        isNetworkMetered = metered
+        if (metered && meteredPolicy == MeteredNetworkPolicy.PAUSE_ACTIVE) {
+            engine.records.value.filter { it.status.isActive }.forEach { engine.pause(it.id) }
+        } else if (!metered) {
+            dispatchDue()
+        }
+    }
+
+    @Synchronized
+    fun schedule(request: DownloadRequest) {
+        val q = request.queueName.ifBlank { "Main" }
+        queueConcurrency.putIfAbsent(q, 0)
+        queueEnabled.putIfAbsent(q, true)
+        pending.add(request)
+        pending.sortByDescending { it.priority }
+        dispatchDue()
+    }
+
+    @Synchronized
+    fun dispatchDue(nowMs: Long = System.currentTimeMillis()) {
+        if (isNetworkMetered && meteredPolicy != MeteredNetworkPolicy.ALLOW) return
+        val it = pending.iterator()
+        while (it.hasNext()) {
+            val req = it.next()
+            val q = req.queueName.ifBlank { "Main" }
+            if (!isQueueEnabled(q)) continue
+            if (req.scheduledAtMs > nowMs) continue
+            if (!isAllowedAt(req, nowMs)) continue
+            val limit = getQueueConcurrency(q)
+            val activeInQueue = engine.records.value.count {
+                it.status.isActive && it.request.queueName.equals(q, ignoreCase = true)
+            }
+            if (limit > 0 && activeInQueue >= limit) continue
+            it.remove()
+            engine.enqueue(req)
+        }
+    }
+
+    companion object {
+        fun isAllowedAt(request: DownloadRequest, epochMs: Long): Boolean {
+            val cal = Calendar.getInstance().apply { timeInMillis = epochMs }
+            val dayBit = when (cal.get(Calendar.DAY_OF_WEEK)) {
+                Calendar.MONDAY -> 1 shl 0
+                Calendar.TUESDAY -> 1 shl 1
+                Calendar.WEDNESDAY -> 1 shl 2
+                Calendar.THURSDAY -> 1 shl 3
+                Calendar.FRIDAY -> 1 shl 4
+                Calendar.SATURDAY -> 1 shl 5
+                Calendar.SUNDAY -> 1 shl 6
+                else -> 0
+            }
+            if ((request.allowedWeekdays and dayBit) == 0) return false
+            val secOfDay = cal.get(Calendar.HOUR_OF_DAY) * 3600 +
+                cal.get(Calendar.MINUTE) * 60 +
+                cal.get(Calendar.SECOND)
+            return secOfDay in request.windowStartSec..request.windowEndSec
+        }
+    }
+}
