@@ -1,28 +1,33 @@
 # Skink Browser — Project Status
 
 **Last Updated:** 2026-12-31  
-**Current Phase:** Device bugfix pass (`onNewSession` crash, download handoff, onboarding/permissions) complete  
-**Last Passing Commit:** Updating with `onNewSession`, `onExternalResponse`/`skink-capture`/`MediaStore`, and `OnboardingScreen` fixes  
-**Last Passing Build:** `./gradlew --no-daemon testDebugUnitTest` & `lintDebug` & `assembleRelease -PsingleAbi=arm64-v8a` & `assembleRelease -PsingleAbi=armeabi-v7a`
+**Current Phase:** Audit + remediation pass on branch `audit/fixes` (see `AUDIT.md`, `PROGRESS.md`)  
+**Last Passing Build:** `./gradlew --no-daemon testDebugUnitTest` (35 tests) & `lintDebug` (0 errors) & `assembleDebug`
 
 ## Done & Verified (Build / Unit Tests / Lint / Screenshots)
 - **Phase 0:** Verified versions, APIs, `PARITY.md`, `PHASE0_REPORT.md`, `libtorrent4j` & LGPL-2.1 `ffmpeg-ssl` sizing.
 - **Phase 1:** Gradle/AGP 9.5.3 + GeckoView `162.0.20261218144139` + R8 + ABI splits (`arm64-v8a`, `armeabi-v7a`), signed release APKs, GitHub Releases self-updater + 60-day staleness check.
 - **Phase 2:** `ExtensionManager` (MV2/MV3, AMO/`.xpi`, prompts, actions, popups, options, compatibility doc) + Firefox/Chrome features (tabs, reader, translation, TTS, PDF/print, HTTPS-Only, DoH, GPC, biometric lock, Keystore vault, data portability, widget).
 - **Phase 3:** qtIDM-parity `DownloadEngine` (32 connections, `SegmentPlanner`, `FileNaming`, `BrowserCamouflage`, SSRF DNS pinning, `HlsDownloader` + `skink_remux.c` LGPL FFmpeg, `SwStreamSessionManager`, `DownloadScheduler`, isolated `MediaFire`/`GoogleDrive`/`GoFile` adapters) + `TorrentEngine` (`libtorrent4j:2.1.0-39`).
-- **Phase 4 & UI:** Low-memory Gradle config (`-Xmx1536m`, measured peak RSS 1.34–2.71 GiB), `SkinkTokens.kt`, `SkinkComponents.kt`, `DownloadsScreen.kt`, `SettingsScreen.kt`, `BrowserScreen.kt`, Robolectric light/dark/200% font-scale screenshot tests (inspected & clipping fixed), `lintDebug` clean.
+- **Phase 4 & UI:** Low-memory Gradle config (`-Xmx1536m`), `SkinkTokens.kt`, `SkinkComponents.kt`, `DownloadsScreen.kt`, `SettingsScreen.kt`, `BrowserScreen.kt`, Robolectric light/dark/200% font-scale screenshot tests, `lintDebug` clean.
+- **Audit pass (this branch):** Fixed 3 P1 + 11 P2/P3 defects (download lifetime/foreground service, tab session state restore + lazy restore, HLS container target, Safe Browsing/tracking settings wiring, extension session delegates, address bar focus, biometric lock paths, toast/network-callback leaks, download speed/ETA, semantic naming, magnet tracking, updater permission/versionCode, reading-list/home-screen/custom-DoH UI, chip touch target). See `AUDIT.md`.
 
 ## Assumed / Needs Manual Device Testing (No Emulator Used per User Request)
-- Live device verification on Android 9 (4 GB) and latest Android:
-  - Safe Browsing interstitials (`testsafebrowsing.appspot.com`)
-  - 6 target extensions (uBlock Origin, Dark Reader, Violentmonkey, Bitwarden, MV3 background script, MV3 dynamic rules)
+- Device install of the audit branch build is blocked on the connected Android 16 device (`INSTALL_FAILED_USER_RESTRICTED`); enable "Install via USB" and install `app/build/outputs/apk/debug/app-debug.apk`.
+- Live device verification still needed:
+  - Session restore after force-stop, unloaded tab restore, undo closed tab
+  - HLS download `.ts` output and remux
+  - Magnet add / pause / resume / remove
+  - Extension tab create/close and 6 target extensions
+  - Safe Browsing toggle and interstitials (`testsafebrowsing.appspot.com`)
   - Cold start < 2.5 s, 10 tabs + uBlock + 3 active downloads, idle memory delta ≤ 10%
   - TalkBack navigation, RTL, predictive back, rotation, hardware PiP, biometric prompt
 
 ## Blockers / External Actions Needed by User
+- **Device install:** Allow USB installs on the test device.
 - **Passkeys:** Not working until Google approves `org.skink.browser` in the Credential Manager privileged browser allowlist.
 - **CI Secrets:** Add `SKINK_KEYSTORE_BASE64`, `SKINK_KEYSTORE_PASSWORD`, `SKINK_KEY_ALIAS`, `SKINK_KEY_PASSWORD` in GitHub repo settings.
 - *(Note: No Google Play / Limited Distribution Developer Console registration is needed; Skink distributes exclusively via GitHub Releases.)*
 
 ## Next Concrete Step
-- Commit and push all working files, then verify on physical Android 9 and latest Android devices.
+- Install the `audit/fixes` build on a device, run the device checklist above, then review open P2 items in `AUDIT.md`.
