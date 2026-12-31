@@ -114,6 +114,7 @@ class TorrentEngine(
     ): Result<String> = runCatching {
         val info = TorrentInfo(torrentFile)
         val files = info.files()
+        require(TorrentPathValidator.isSafeEntryPath(info.name())) { "Unsafe torrent name: ${info.name()}" }
         for (i in 0 until files.numFiles()) {
             val path = files.filePath(i)
             require(TorrentPathValidator.isSafeEntryPath(path)) { "Unsafe path in torrent: $path" }
@@ -163,21 +164,62 @@ class TorrentEngine(
         saveDir.mkdirs()
         val mgr = ensureSessionRunning()
         val id = UUID.randomUUID().toString()
-        mgr.download(magnetUri, saveDir, org.libtorrent4j.TorrentFlags.SEQUENTIAL_DOWNLOAD.let {
-            if (sequential) it else org.libtorrent4j.swig.torrent_flags_t()
-        })
         _torrents.update {
             listOf(
                 TorrentItemState(
                     id = id,
                     infoHash = "",
-                    name = "Magnet Download",
+                    name = "Resolving magnet…",
                     saveDir = saveDir.absolutePath,
                     sequential = sequential,
                     isPrivateTab = isPrivateTab,
                     status = DownloadStatus.CONNECTING
                 )
             ) + it
+        }
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                val raw = mgr.fetchMagnet(magnetUri, 60, saveDir)
+                    ?: error("Could not fetch torrent metadata for magnet link")
+                val info = TorrentInfo(raw)
+                val files = info.files()
+                require(TorrentPathValidator.isSafeEntryPath(info.name())) { "Unsafe torrent name: ${info.name()}" }
+                for (i in 0 until files.numFiles()) {
+                    val path = files.filePath(i)
+                    require(TorrentPathValidator.isSafeEntryPath(path)) { "Unsafe path in torrent: $path" }
+                }
+                val priorities = Array(files.numFiles()) { Priority.DEFAULT }
+                val flags = if (sequential) org.libtorrent4j.TorrentFlags.SEQUENTIAL_DOWNLOAD
+                else org.libtorrent4j.swig.torrent_flags_t()
+                mgr.download(info, saveDir, null, priorities, null, flags)
+                val handle = mgr.find(info.infoHash())
+                synchronized(this@TorrentEngine) {
+                    if (handle != null) handles[id] = handle
+                }
+                val entryList = (0 until files.numFiles()).map { idx ->
+                    TorrentFileEntry(idx, files.filePath(idx), files.fileSize(idx), selected = true)
+                }
+                _torrents.update { list ->
+                    list.map { item ->
+                        if (item.id != id) item else item.copy(
+                            infoHash = info.infoHash().toHex(),
+                            name = info.name(),
+                            totalBytes = info.totalSize(),
+                            status = DownloadStatus.DOWNLOADING,
+                            files = entryList
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                _torrents.update { list ->
+                    list.map { item ->
+                        if (item.id != id) item else item.copy(
+                            status = DownloadStatus.FAILED,
+                            errorMessage = err.message ?: "Magnet link failed"
+                        )
+                    }
+                }
+            }
         }
         id
     }

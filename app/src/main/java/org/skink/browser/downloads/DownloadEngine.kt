@@ -163,11 +163,12 @@ class DownloadEngine(
             try {
                 updateRecord(id) { it.copy(status = DownloadStatus.CONNECTING, errorMessage = "") }
                 if (request.url.contains(".m3u8", ignoreCase = true)) {
+                    val hlsTarget = hlsTargetFile(target)
                     val hls = HlsDownloader(buildHttpClient(request))
                     hlsJobs[id] = hls
                     val res = hls.download(
                         playlistUrl = request.url,
-                        targetFile = target,
+                        targetFile = hlsTarget,
                         stagingDir = File(target.parentFile, ".skink_hls_$id"),
                         headers = request.headers
                     ) { done, _, _ ->
@@ -175,7 +176,14 @@ class DownloadEngine(
                     }
                     hlsJobs.remove(id)
                     res.getOrThrow()
-                    updateRecord(id) { it.copy(status = DownloadStatus.COMPLETED, completedBytes = target.length()) }
+                    updateRecord(id) {
+                        it.copy(
+                            status = DownloadStatus.COMPLETED,
+                            targetPath = hlsTarget.absolutePath,
+                            completedBytes = hlsTarget.length(),
+                            totalBytes = hlsTarget.length()
+                        )
+                    }
                     return@launch
                 }
 
@@ -252,6 +260,19 @@ class DownloadEngine(
             else -> 0L
         }
         val limiter = TokenBucketRateLimiter(effectiveSpeed)
+        var lastSpeedMs = System.currentTimeMillis()
+        var lastSpeedBytes = 0L
+        fun reportProgress(done: Long) {
+            val now = System.currentTimeMillis()
+            if (now - lastSpeedMs >= 500) {
+                val bps = ((done - lastSpeedBytes) * 1000.0 / (now - lastSpeedMs)).coerceAtLeast(0.0)
+                lastSpeedBytes = done
+                lastSpeedMs = now
+                updateRecord(id) { it.copy(completedBytes = done, speedBytesPerSec = bps) }
+            } else {
+                updateRecord(id) { it.copy(completedBytes = done) }
+            }
+        }
 
         val useSegments = totalBytes > 0 && finalProbe.rangeSupported && maxSegs > 1 && !request.httpMethod.equals("POST", true)
         val raf = RandomAccessFile(partFile, "rw")
@@ -289,7 +310,7 @@ class DownloadEngine(
                         raf.write(buf, 0, n)
                         written += n
                         sessionBytesReceived.addAndGet(n.toLong())
-                        updateRecord(id) { it.copy(completedBytes = written) }
+                        reportProgress(written)
                     }
                     if (totalBytes <= 0) raf.setLength(written)
                 }
@@ -337,7 +358,7 @@ class DownloadEngine(
                                             pos += toWrite
                                             sessionBytesReceived.addAndGet(toWrite.toLong())
                                             val totalDone = planner.downloadedBytes()
-                                            updateRecord(id) { it.copy(completedBytes = totalDone) }
+                                            reportProgress(totalDone)
                                             if (claim.reachedBoundary) break
                                         }
                                     }
@@ -363,7 +384,16 @@ class DownloadEngine(
             }
         }
 
-        val finalTarget = resolveTargetFileWithConflictPolicy(initialTarget, request.fileConflictPolicy)
+        val semanticTarget = if (request.enableSemanticNaming) {
+            runCatching {
+                val header = ByteArray(FileNaming.MAGIC_HEADER_SIZE)
+                val read = partFile.inputStream().use { it.read(header) }
+                val magic = if (read > 0) header.copyOf(read) else header
+                val resolvedName = FileNaming.resolveSemanticFilename(initialTarget.name, request.pageTitle, magic)
+                if (resolvedName.isBlank()) initialTarget else File(initialTarget.parentFile, resolvedName)
+            }.getOrDefault(initialTarget)
+        } else initialTarget
+        val finalTarget = resolveTargetFileWithConflictPolicy(semanticTarget, request.fileConflictPolicy)
         if (!partFile.renameTo(finalTarget)) {
             partFile.copyTo(finalTarget, overwrite = true)
             partFile.delete()
@@ -585,5 +615,13 @@ class DownloadEngine(
     companion object {
         const val DEFAULT_BUFFER_BYTES = 64 * 1024
         const val LOW_MEMORY_BUFFER_BYTES = 8 * 1024
+
+        /** HLS streams need a container extension so FFmpeg remuxing and playback work. */
+        fun hlsTargetFile(target: File): File {
+            val ext = target.extension.lowercase()
+            if (ext in setOf("mp4", "mkv", "mov", "webm", "ts")) return target
+            val base = if (target.name.contains('.')) target.name.substringBeforeLast('.') else target.name
+            return File(target.parentFile, "${base.ifBlank { "stream" }}.ts")
+        }
     }
 }
