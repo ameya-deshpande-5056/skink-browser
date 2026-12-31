@@ -30,8 +30,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.KeyboardActionHandler
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -70,6 +75,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -86,6 +92,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -99,10 +106,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
@@ -140,6 +148,14 @@ import java.io.File
 private enum class ActiveSheet { NONE, TABS, BOOKMARKS, HISTORY, READING_LIST, EXTENSIONS, PASSWORDS }
 private enum class ActiveFullScreen { NONE, DOWNLOADS, SETTINGS }
 
+private data class SiteGrabUiState(
+    val startUrl: String,
+    val done: Int = 0,
+    val queued: Int = 0,
+    val maxPages: Int = 30,
+    val navigating: Boolean = false
+)
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun BrowserScreen(
@@ -171,24 +187,50 @@ fun BrowserScreen(
         uiState.tabs.firstOrNull { it.id == uiState.activeTabId }
     }
     var isEditingAddress by remember(activeTab?.id) { mutableStateOf(false) }
-    var urlInput by remember(activeTab?.id, activeTab?.url) {
-        mutableStateOf(activeTab?.url?.takeIf { it != "about:blank" }.orEmpty())
+    val urlInputState = remember(activeTab?.id, activeTab?.url) {
+        TextFieldState(activeTab?.url?.takeIf { it != "about:blank" }.orEmpty())
+    }
+    LaunchedEffect(urlInputState) {
+        snapshotFlow { urlInputState.text.toString() }.collect { q ->
+            tabManager.fetchSearchSuggestions(q)
+        }
     }
     var showMenu by remember { mutableStateOf(false) }
     var activeSheet by remember { mutableStateOf(ActiveSheet.NONE) }
     var activeFullScreen by remember { mutableStateOf(ActiveFullScreen.NONE) }
     var showFindBar by remember { mutableStateOf(false) }
-    var findQuery by remember { mutableStateOf("") }
+    val findQueryState = rememberTextFieldState()
+    LaunchedEffect(findQueryState, showFindBar) {
+        if (!showFindBar) return@LaunchedEffect
+        snapshotFlow { findQueryState.text.toString() }.collect { q -> tabManager.findInPage(q) }
+    }
     var tabSearchQuery by remember { mutableStateOf("") }
     var updateState by remember { mutableStateOf<UpdateCheckResult?>(null) }
     var updateInstalling by remember { mutableStateOf(false) }
+    var updateJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var updateProgress by remember { mutableStateOf(0f) }
     var groupDialogTabId by remember { mutableStateOf<String?>(null) }
     var groupInput by remember { mutableStateOf("") }
     var showBackupDialog by remember { mutableStateOf(false) }
-    var backupPassphrase by remember { mutableStateOf("") }
+    val backupPassphraseState = rememberTextFieldState()
     var pendingBackupText by remember { mutableStateOf<String?>(null) }
-    var restorePassphrase by remember { mutableStateOf("") }
+    val restorePassphraseState = rememberTextFieldState()
     var domainRulesVersion by remember { mutableStateOf(0) }
+    var siteGrab by remember { mutableStateOf<SiteGrabUiState?>(null) }
+    var siteGrabJob by remember { mutableStateOf<Job?>(null) }
+
+    val cancelSiteGrab: () -> Unit = {
+        val state = siteGrab
+        siteGrab = null
+        siteGrabJob?.cancel()
+        siteGrabJob = null
+        tabManager.cancelRenderedGrab()
+        if (state != null) {
+            tabManager.stop()
+            tabManager.loadInActiveTab(state.startUrl)
+            tabManager.showToast("Site save canceled. Start page restored.")
+        }
+    }
 
     val exportBookmarksLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/html")) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -231,11 +273,11 @@ fun BrowserScreen(
     val createBackupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         runCatching {
-            val bundle = DataPortability.encryptBackup(tabManager.exportAllStateJson(), backupPassphrase)
+            val bundle = DataPortability.encryptBackup(tabManager.exportAllStateJson(), backupPassphraseState.text.toString())
             context.contentResolver.openOutputStream(uri)?.use { out -> out.write(bundle.toByteArray(Charsets.UTF_8)) }
                 ?: error("Cannot open file")
         }.onSuccess {
-            backupPassphrase = ""
+            backupPassphraseState.clearText()
             tabManager.showToast("Encrypted backup saved")
         }.onFailure { tabManager.showToast("Backup failed") }
     }
@@ -254,7 +296,13 @@ fun BrowserScreen(
     val addressFocusRequester = remember { FocusRequester() }
 
     LaunchedEffect(isEditingAddress) {
-        if (isEditingAddress) runCatching { addressFocusRequester.requestFocus() }
+        if (isEditingAddress) {
+            try {
+                addressFocusRequester.requestFocus()
+            } catch (_: Exception) {
+                // Focus can fail if the field is not attached yet.
+            }
+        }
     }
     LaunchedEffect(uiState.focusAddressBar) {
         if (uiState.focusAddressBar) {
@@ -321,14 +369,29 @@ fun BrowserScreen(
             UpdateStatusDialog(
                 result = res,
                 installing = updateInstalling,
+                progress = updateProgress,
                 onDismiss = { if (!updateInstalling) updateState = null },
                 onInstall = { avail ->
                     updateInstalling = true
-                    scope.launch {
-                        appUpdater.downloadVerifyAndInstall(avail)
+                    updateProgress = 0f
+                    updateJob = scope.launch {
+                        val result = appUpdater.downloadVerifyAndInstall(avail) { done, total ->
+                            if (total > 0) updateProgress = (done.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                        }
                         updateInstalling = false
-                        updateState = null
+                        if (result.isSuccess) {
+                            updateState = null
+                        } else {
+                            updateState = UpdateCheckResult.Error(result.exceptionOrNull()?.message ?: "Update download canceled")
+                        }
                     }
+                },
+                onCancelUpdate = {
+                    appUpdater.cancelUpdateDownload()
+                    updateJob?.cancel()
+                    updateInstalling = false
+                    updateProgress = 0f
+                    updateState = null
                 }
             )
         }
@@ -363,7 +426,7 @@ fun BrowserScreen(
                                         .fillMaxWidth()
                                         .sizeIn(minHeight = SkinkSpacing.touchTargetMin)
                                         .clickable {
-                                            urlInput = suggestion
+                                            urlInputState.setTextAndPlaceCursorAtEnd(suggestion)
                                             isEditingAddress = false
                                             focusManager.clearFocus()
                                             tabManager.loadInput(suggestion)
@@ -388,14 +451,13 @@ fun BrowserScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             BasicTextField(
-                                value = findQuery,
-                                onValueChange = { findQuery = it; tabManager.findInPage(it) },
-                                singleLine = true,
+                                state = findQueryState,
+                                lineLimits = TextFieldLineLimits.SingleLine,
                                 textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface),
                                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                 modifier = Modifier.weight(1f),
-                                decorationBox = { inner ->
-                                    if (findQuery.isEmpty()) {
+                                decorator = { inner ->
+                                    if (findQueryState.text.isEmpty()) {
                                         Text("Find in page", color = SkinkThemeTokens.semantic.mutedText)
                                     }
                                     inner()
@@ -411,7 +473,7 @@ fun BrowserScreen(
                             SkinkTouchIconButton(
                                 icon = Icons.Rounded.Close,
                                 contentDescription = "Close find",
-                                onClick = { showFindBar = false; findQuery = ""; tabManager.clearFind() }
+                                onClick = { showFindBar = false; findQueryState.clearText(); tabManager.clearFind() }
                             )
                         }
                     }
@@ -493,28 +555,22 @@ fun BrowserScreen(
                                 Spacer(Modifier.width(SkinkSpacing.sm))
                                 if (isEditingAddress) {
                                     BasicTextField(
-                                        value = urlInput,
-                                        onValueChange = {
-                                            urlInput = it
-                                            tabManager.fetchSearchSuggestions(it)
-                                        },
-                                        singleLine = true,
+                                        state = urlInputState,
+                                        lineLimits = TextFieldLineLimits.SingleLine,
                                         textStyle = TextStyle(
                                             color = MaterialTheme.colorScheme.onSurface,
                                             fontSize = MaterialTheme.typography.bodyMedium.fontSize
                                         ),
                                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                                        keyboardActions = KeyboardActions(
-                                            onGo = {
-                                                isEditingAddress = false
-                                                focusManager.clearFocus()
-                                                tabManager.loadInput(urlInput)
-                                            }
-                                        ),
+                                        onKeyboardAction = KeyboardActionHandler {
+                                            isEditingAddress = false
+                                            focusManager.clearFocus()
+                                            tabManager.loadInput(urlInputState.text.toString())
+                                        },
                                         modifier = Modifier.weight(1f).focusRequester(addressFocusRequester),
-                                        decorationBox = { inner ->
-                                            if (urlInput.isEmpty()) {
+                                        decorator = { inner ->
+                                            if (urlInputState.text.isEmpty()) {
                                                 Text(
                                                     "Search or enter address",
                                                     color = SkinkThemeTokens.semantic.mutedText,
@@ -524,7 +580,7 @@ fun BrowserScreen(
                                             inner()
                                         }
                                     )
-                                    if (urlInput.isEmpty()) {
+                                    if (urlInputState.text.isEmpty()) {
                                         SkinkTouchIconButton(
                                             icon = Icons.Rounded.Mic,
                                             contentDescription = "Voice search",
@@ -534,7 +590,7 @@ fun BrowserScreen(
                                         SkinkTouchIconButton(
                                             icon = Icons.Rounded.Close,
                                             contentDescription = "Clear address",
-                                            onClick = { urlInput = ""; tabManager.clearSuggestions() }
+                                            onClick = { urlInputState.clearText(); tabManager.clearSuggestions() }
                                         )
                                     }
                                 } else {
@@ -661,30 +717,46 @@ fun BrowserScreen(
                                         if (!pageUrl.startsWith("http://") && !pageUrl.startsWith("https://")) return@DropdownMenuItem
                                         val baseDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
                                         val outDir = File(baseDir, "sites")
-                                        tabManager.showToast("Capturing rendered site…")
+                                        val maxPages = 30
+                                        siteGrab = SiteGrabUiState(startUrl = pageUrl, maxPages = maxPages)
                                         tabManager.requestRenderedPage(timeoutMs = 20000L) { renderedResult ->
                                             val startRendered = renderedResult.getOrNull()
-                                            scope.launch {
+                                            siteGrabJob = scope.launch {
                                                 var navigated = false
                                                 val result = SiteGrabber(OkHttpClient(), outDir).grab(
                                                     startUrl = pageUrl,
                                                     options = SiteGrabberOptions(
                                                         depth = 1,
-                                                        maxPages = 30,
+                                                        maxPages = maxPages,
                                                         saveAssets = true,
                                                         jsRendered = true
                                                     ),
                                                     renderedHtml = startRendered?.html,
                                                     prefetchedAssets = startRendered?.assets.orEmpty(),
+                                                    onProgress = { done, queued ->
+                                                        scope.launch {
+                                                            siteGrab = siteGrab?.copy(
+                                                                done = done,
+                                                                queued = queued,
+                                                                navigating = false
+                                                            )
+                                                        }
+                                                    },
                                                     renderedPageProvider = { linkedUrl ->
                                                         if (linkedUrl == pageUrl) {
                                                             null
                                                         } else {
                                                             navigated = true
+                                                            scope.launch {
+                                                                siteGrab = siteGrab?.copy(navigating = true)
+                                                            }
                                                             tabManager.loadAndCaptureRenderedPage(linkedUrl).getOrNull()?.html
                                                         }
                                                     }
                                                 )
+                                                if (!isActive) return@launch
+                                                siteGrabJob = null
+                                                siteGrab = null
                                                 if (navigated) {
                                                     tabManager.loadInActiveTab(pageUrl)
                                                     tabManager.showToast("Restored original page")
@@ -945,19 +1017,16 @@ fun BrowserScreen(
                 Column {
                     Text("Choose a passphrase. You need it to restore this backup.", style = MaterialTheme.typography.bodySmall)
                     Spacer(Modifier.height(SkinkSpacing.sm))
-                    OutlinedTextField(
-                        value = backupPassphrase,
-                        onValueChange = { backupPassphrase = it },
+                    OutlinedSecureTextField(
+                        state = backupPassphraseState,
                         label = { Text("Passphrase") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
             },
             confirmButton = {
                 TextButton(
-                    enabled = backupPassphrase.length >= 8,
+                    enabled = backupPassphraseState.text.length >= 8,
                     onClick = {
                         showBackupDialog = false
                         createBackupLauncher.launch("skink_backup.txt")
@@ -968,39 +1037,65 @@ fun BrowserScreen(
         )
     }
 
+    siteGrab?.let { grab ->
+        AlertDialog(
+            onDismissRequest = { cancelSiteGrab() },
+            title = { Text("Save site offline") },
+            text = {
+                Column {
+                    val status = when {
+                        grab.navigating -> "Loading linked page in the tab…"
+                        grab.done == 0 -> "Capturing start page…"
+                        else -> "Saving linked pages…"
+                    }
+                    Text(status)
+                    Spacer(Modifier.height(SkinkSpacing.sm))
+                    Text(
+                        "Saved ${grab.done} of up to ${grab.maxPages} page(s). ${grab.queued} waiting.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Spacer(Modifier.height(SkinkSpacing.sm))
+                    LinearProgressIndicator(
+                        progress = { (grab.done.toFloat() / grab.maxPages).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { cancelSiteGrab() }) { Text("Cancel") } }
+        )
+    }
+
     pendingBackupText?.let { backupText ->
         AlertDialog(
-            onDismissRequest = { pendingBackupText = null; restorePassphrase = "" },
+            onDismissRequest = { pendingBackupText = null; restorePassphraseState.clearText() },
             title = { Text("Restore encrypted backup") },
             text = {
                 Column {
                     Text("Enter the backup passphrase.", style = MaterialTheme.typography.bodySmall)
                     Spacer(Modifier.height(SkinkSpacing.sm))
-                    OutlinedTextField(
-                        value = restorePassphrase,
-                        onValueChange = { restorePassphrase = it },
+                    OutlinedSecureTextField(
+                        state = restorePassphraseState,
                         label = { Text("Passphrase") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
             },
             confirmButton = {
                 TextButton(
-                    enabled = restorePassphrase.isNotBlank(),
+                    enabled = restorePassphraseState.text.isNotBlank(),
                     onClick = {
                         val ok = runCatching {
-                            val plain = DataPortability.decryptBackup(backupText, restorePassphrase)
+                            val plain = DataPortability.decryptBackup(backupText, restorePassphraseState.text.toString())
                             tabManager.importAllStateJson(plain)
                         }.getOrDefault(false)
                         pendingBackupText = null
-                        restorePassphrase = ""
+                        restorePassphraseState.clearText()
                         tabManager.showToast(if (ok) "Backup restored" else "Restore failed: wrong passphrase or damaged file")
                     }
                 ) { Text("Restore") }
             },
-            dismissButton = { TextButton(onClick = { pendingBackupText = null; restorePassphrase = "" }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { pendingBackupText = null; restorePassphraseState.clearText() }) { Text("Cancel") } }
         )
     }
 
@@ -1349,17 +1444,30 @@ fun BrowserScreen(
 private fun UpdateStatusDialog(
     result: UpdateCheckResult,
     installing: Boolean,
+    progress: Float = 0f,
     onDismiss: () -> Unit,
-    onInstall: (UpdateCheckResult.Available) -> Unit
+    onInstall: (UpdateCheckResult.Available) -> Unit,
+    onCancelUpdate: () -> Unit = {}
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Skink update") },
         text = {
-            when (result) {
-                is UpdateCheckResult.Available -> Text("Version ${result.version} (${result.apkAsset.name}) is ready to verify and install.")
-                UpdateCheckResult.UpToDate -> Text("Skink ${BuildConfig.VERSION_NAME} is up to date.")
-                is UpdateCheckResult.Error -> Text("Could not check for updates: ${result.message}")
+            Column {
+                when (result) {
+                    is UpdateCheckResult.Available -> Text("Version ${result.version} (${result.apkAsset.name}) is ready to verify and install.")
+                    UpdateCheckResult.UpToDate -> Text("Skink ${BuildConfig.VERSION_NAME} is up to date.")
+                    is UpdateCheckResult.Error -> Text("Could not check for updates: ${result.message}")
+                }
+                if (installing && result is UpdateCheckResult.Available) {
+                    Spacer(Modifier.height(8.dp))
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text("${(progress * 100).toInt()}% downloaded", style = MaterialTheme.typography.labelSmall)
+                }
             }
         },
         confirmButton = {
@@ -1372,8 +1480,12 @@ private fun UpdateStatusDialog(
             }
         },
         dismissButton = {
-            if (result is UpdateCheckResult.Available && !installing) {
-                TextButton(onClick = onDismiss) { Text("Later") }
+            if (result is UpdateCheckResult.Available) {
+                if (installing) {
+                    TextButton(onClick = onCancelUpdate) { Text("Cancel") }
+                } else {
+                    TextButton(onClick = onDismiss) { Text("Later") }
+                }
             }
         }
     )

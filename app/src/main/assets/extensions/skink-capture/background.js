@@ -100,15 +100,61 @@ if (browser.browserAction && browser.browserAction.onClicked) {
   });
 }
 
-browser.runtime.onMessage.addListener((msg, sender) => {
-  if (!msg || !msg.url) return;
+if (browser.contextMenus && browser.contextMenus.create) {
+  try {
+    browser.contextMenus.create({
+      id: "skink-download-blob-media",
+      title: "Download media",
+      contexts: ["video", "audio", "image", "link"]
+    });
+    browser.contextMenus.create({
+      id: "skink-retry-failed-blob",
+      title: "Retry last failed media download",
+      contexts: ["page"]
+    });
+  } catch (e) {}
+  browser.contextMenus.onClicked.addListener((info, tab) => {
+    if (!tab || tab.id == null) return;
+    if (info.menuItemId === "skink-download-blob-media") {
+      const url = info.srcUrl || info.linkUrl || "";
+      browser.tabs.sendMessage(tab.id, { type: "downloadBlobMedia", url: url }).catch(() => {});
+    } else if (info.menuItemId === "skink-retry-failed-blob") {
+      browser.tabs.sendMessage(tab.id, { type: "retryFailedBlob" }).catch(() => {});
+    }
+  });
+}
+
+browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg) return;
+  if (msg.type === "blobStart" || msg.type === "blobChunk" || msg.type === "blobEnd" || msg.type === "blobError") {
+    browser.runtime
+      .sendNativeMessage("skink_capture", {
+        type: msg.type,
+        blobId: msg.blobId || "",
+        url: msg.url || "",
+        filename: msg.filename || "",
+        mimeType: msg.mimeType || "",
+        size: msg.size || -1,
+        seq: msg.seq || 0,
+        chunk: msg.chunk || "",
+        total: msg.total || 0,
+        error: msg.error || "",
+        pageTitle: msg.pageTitle || "",
+        referrer: msg.referrer || "",
+        tabId: sender && sender.tab ? sender.tab.id : -1
+      })
+      .then((resp) => sendResponse((resp && typeof resp === "object") ? resp : { ok: true }))
+      .catch((err) => sendResponse({ ok: false, error: String(err) }));
+    return true;
+  }
+  if (!msg.url) return;
   if (msg.type === "clickDownload" || msg.type === "mediaCaptured") {
     browser.runtime.sendNativeMessage("skink_capture", {
       type: msg.type,
       url: msg.url,
       pageTitle: msg.pageTitle || "",
       referrer: msg.referrer || "",
-      tabId: sender.tab ? sender.tab.id : -1
+      tabId: sender && sender.tab ? sender.tab.id : -1
     });
   }
 });

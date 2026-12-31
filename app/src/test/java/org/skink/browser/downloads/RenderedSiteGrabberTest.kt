@@ -1,6 +1,7 @@
 package org.skink.browser.downloads
 
 import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -87,6 +88,32 @@ class RenderedSiteGrabberTest {
         assertTrue(SiteGrabber.looksNonHtml("https://example.com/image.png?size=large"))
         assertFalse(SiteGrabber.looksNonHtml("https://example.com/article"))
         assertFalse(SiteGrabber.looksNonHtml("https://example.com/page.html"))
+    }
+
+    @Test
+    fun grab_rethrowsCancellationFromLinkedPageProvider() = runBlocking {
+        val dir = Files.createTempDirectory("skink-grab4").toFile()
+        try {
+            withServer { port ->
+                val start = "http://127.0.0.1:$port/app"
+                val renderedStart = "<!DOCTYPE html><html><body><a href=\"/next\">Next</a></body></html>"
+                var cancelled = false
+                try {
+                    val result = SiteGrabber(outputDir = dir).grab(
+                        startUrl = start,
+                        options = SiteGrabberOptions(depth = 1, maxPages = 5, jsRendered = true),
+                        renderedHtml = renderedStart,
+                        renderedPageProvider = { throw CancellationException("canceled") }
+                    ).getOrThrow()
+                    assertTrue(result.savedPages.isNotEmpty())
+                } catch (_: CancellationException) {
+                    cancelled = true
+                }
+                assertTrue(cancelled)
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test

@@ -22,7 +22,7 @@
    - **DEF-22 data portability UI:** SAF export/import for bookmarks HTML and passwords CSV, encrypted backup create/restore with passphrase; removed plaintext cache export; restore reloads in-memory state.
    - **DEF-23 DASH:** multi-period merge, subtitle track selection + sidecar files.
    - **DEF-24 UI:** tab group dialog in tabs sheet; add-download queue name, priority, overwrite policy, session limit fields.
-   - **DEF-25 warnings:** removed AppUpdater/TabManager safe-call warnings and deprecated Label icon; remaining deprecations listed in AUDIT O-14.
+   - **DEF-25 warnings:** removed AppUpdater/TabManager safe-call warnings and deprecated Label icon. Later pass migrated address/find bars to `BasicTextField(state = TextFieldState)`, backup passphrase dialogs to `OutlinedSecureTextField`, and removed the unused `runCatching` warning; `compileDebugKotlin` reports zero warnings.
    - Tests: 50 pass (`DownloadOptionsTest` 6 new, plus DASH multi-period test and existing). `lintDebug` clean. `assembleDebug` passes.
 
 ## Blocked
@@ -45,7 +45,13 @@
    - **Rendered linked pages:** `SiteGrabber.grab` accepts a suspend `renderedPageProvider`. For linked pages, `TabManager.loadAndCaptureRenderedPage` loads the URL in the active tab, waits for `onPageStop` via `loadActiveTabAndWait`, settles 350 ms, and captures the rendered DOM. History recording is paused during these loads. After the crawl, the original page is loaded again in the tab. Non-HTML links skip the active-tab load.
    - **Tests:** 61 pass (`GrabChunkAssemblerTest` 3 new; rendered-provider and non-HTML tests extended). `lintDebug` clean; `assembleDebug` passes.
 
+12. Site grabber cancel and progress:
+   - **Progress dialog:** "Save site offline" shows a dialog with saved page count, waiting count, progress bar, and current step (start capture or linked page load).
+   - **Cancel:** Cancel cancels the grab job, clears pending extension capture (`TabManager.cancelRenderedGrab`), stops the active tab, and loads the start page again. `captureRenderedPage` clears its own pending capture on cancellation. `SiteGrabber` checks cancellation in the loop and rethrows `CancellationException` from the linked-page provider.
+   - **Tests:** `RenderedSiteGrabberTest` adds provider cancellation check. Total 62 tests pass. `lintDebug` clean; `assembleDebug` passes.
+
 ## Next steps
 - Rebuild the debug APK and install on the phone when "Install via USB" is enabled.
 - Verify on device: session restore after force-stop, HLS + DASH downloads (including `SegmentBase`), site grabber, magnet add/pause/resume, torrent file picker, download list after restart, private-tab download isolation, external link prompt, share/search intents, encrypted backup/restore, tab groups, domain rules, queue manager, screenshot block, extension tab delegates, biometric lock, Safe Browsing toggle.
-- Accepted limits in `AUDIT.md`: device measurements blocked by phone setting, English-only UI, two Compose text API deprecation warnings, D3 native messaging not planned. Site grabs visibly navigate the active tab through linked pages and restore the start page.
+- Blob URL downloads: `content_bridge.js` fetches clicked `blob:` links and sends base64 chunks (64 KiB) via native messaging; `BlobChunkAssembler` writes them to a staging file and `DownloadEngine.importLocalFile` saves through the download list. Long press (600 ms, with movement cancellation) or the `contextmenu` event on `video`/`audio` elements with a `blob:` source starts the same download. MSE/DRM blob media is still not supported.
+- Accepted limits in `AUDIT.md`: device measurements blocked by phone setting, English-only UI, D3 native messaging not planned. Site grabs visibly navigate the active tab through linked pages and restore the start page.

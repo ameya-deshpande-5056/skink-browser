@@ -11,6 +11,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.coroutines.CancellationException
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.skink.browser.BuildConfig
@@ -52,6 +54,14 @@ class AppUpdater(
     private val http: OkHttpClient = OkHttpClient()
 ) {
     private val json = Json { ignoreUnknownKeys = true }
+
+    @Volatile private var updateCancelled = false
+    @Volatile private var currentCall: Call? = null
+
+    fun cancelUpdateDownload() {
+        updateCancelled = true
+        currentCall?.cancel()
+    }
 
     companion object {
         private const val SIXTY_DAYS_MS = 60L * 24L * 60L * 60L * 1000L
@@ -124,7 +134,10 @@ class AppUpdater(
         }.getOrElse { UpdateCheckResult.Error(it.message ?: "Update check failed") }
     }
 
-    suspend fun downloadVerifyAndInstall(update: UpdateCheckResult.Available): Result<Unit> =
+    suspend fun downloadVerifyAndInstall(
+        update: UpdateCheckResult.Available,
+        onProgress: (Long, Long) -> Unit = { _, _ -> }
+    ): Result<Unit> =
         withContext(Dispatchers.IO) {
             runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
@@ -139,12 +152,32 @@ class AppUpdater(
                     }
                     error("Allow installs from this source in Settings, then check for updates again.")
                 }
+                updateCancelled = false
                 val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
                 val apkFile = File(updatesDir, update.apkAsset.name)
-                http.newCall(Request.Builder().url(update.apkAsset.downloadUrl).build()).execute().use { resp ->
-                    require(resp.isSuccessful) { "Download failed: HTTP ${resp.code}" }
-                    val stream = resp.body.byteStream()
-                    apkFile.outputStream().use { out -> stream.copyTo(out) }
+                val call = http.newCall(Request.Builder().url(update.apkAsset.downloadUrl).build())
+                currentCall = call
+                try {
+                    call.execute().use { resp ->
+                        require(resp.isSuccessful) { "Download failed: HTTP ${resp.code}" }
+                        val total = resp.body.contentLength()
+                        val stream = resp.body.byteStream()
+                        var downloaded = 0L
+                        apkFile.outputStream().use { out ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                if (updateCancelled) throw CancellationException("Update download canceled")
+                                val read = stream.read(buf)
+                                if (read <= 0) break
+                                out.write(buf, 0, read)
+                                downloaded += read
+                                onProgress(downloaded, if (total > 0) total else downloaded)
+                            }
+                        }
+                    }
+                    if (updateCancelled) throw CancellationException("Update download canceled")
+                } finally {
+                    currentCall = null
                 }
 
                 val actualSha = sha256Hex(apkFile)

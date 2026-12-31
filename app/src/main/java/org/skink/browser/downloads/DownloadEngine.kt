@@ -199,6 +199,46 @@ class DownloadEngine(
         return id
     }
 
+    /**
+     * Moves a file assembled from a page blob URL into the download folder,
+     * publishes it to MediaStore when possible, and adds a completed record.
+     */
+    fun importLocalFile(
+        sourceFile: File,
+        displayName: String,
+        url: String,
+        pageTitle: String,
+        isPrivateTab: Boolean
+    ): String {
+        val id = UUID.randomUUID().toString()
+        val safeName = DownloadCategories.safeSuggestedFilename(displayName.ifBlank { "download.bin" })
+        val target = resolveTargetFileWithConflictPolicy(
+            File(defaultDownloadDir, safeName),
+            FileConflictPolicy.AUTO_RENAME
+        )
+        defaultDownloadDir.mkdirs()
+        if (!sourceFile.renameTo(target)) {
+            sourceFile.copyTo(target, overwrite = true)
+            sourceFile.delete()
+        }
+        val finalSize = target.length()
+        val publishedUri = publishToMediaStoreIfNeeded(target)
+        if (publishedUri != null) target.delete()
+        val record = DownloadRecord(
+            id = id,
+            url = url,
+            targetPath = publishedUri ?: target.absolutePath,
+            category = DownloadCategories.categoryForName(safeName),
+            totalBytes = finalSize,
+            completedBytes = finalSize,
+            status = DownloadStatus.COMPLETED,
+            request = DownloadRequest(url = url, pageTitle = pageTitle, isPrivateTab = isPrivateTab),
+            displayName = safeName
+        )
+        upsertRecord(record)
+        return id
+    }
+
     fun pause(id: String) {
         hlsJobs[id]?.pause()
         activeJobs.remove(id)?.cancel(CancellationException("Paused"))

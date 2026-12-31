@@ -1,6 +1,8 @@
 package org.skink.browser.downloads
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -39,7 +41,8 @@ class SiteGrabber(
         prefetchedAssets: List<String> = emptyList(),
         renderedPageProvider: (suspend (String) -> String?)? = null
     ): Result<SiteGrabResult> = withContext(Dispatchers.IO) {
-        runCatching {
+        val outcome = runCatching {
+            ensureActive()
             val origin = URI(startUrl)
             val scheme = origin.scheme?.lowercase()
             require(scheme == "http" || scheme == "https") { "Only HTTP and HTTPS pages can be saved" }
@@ -59,6 +62,7 @@ class SiteGrabber(
             queue.add(Item(startUrl, 0))
 
             while (queue.isNotEmpty() && saved.size < maxPages) {
+                ensureActive()
                 val item = queue.removeFirst()
                 val key = normalizeUrl(item.url)
                 if (!visited.add(key)) continue
@@ -67,7 +71,13 @@ class SiteGrabber(
                 val rendered = when {
                     key == startKey && renderedHtml != null -> renderedHtml.takeIf { it.isNotBlank() }
                     key != startKey && renderedPageProvider != null && !looksNonHtml(item.url) -> {
-                        runCatching { renderedPageProvider.invoke(item.url) }.getOrNull()?.takeIf { it.isNotBlank() }
+                        try {
+                            renderedPageProvider.invoke(item.url)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            null
+                        }?.takeIf { it.isNotBlank() }
                     }
                     else -> null
                 }
@@ -121,6 +131,8 @@ class SiteGrabber(
                 renderedPages = renderedPages
             )
         }
+        outcome.onFailure { if (it is CancellationException) throw it }
+        outcome
     }
 
     private fun fileForUrl(url: String): File? = runCatching {
@@ -160,8 +172,7 @@ class SiteGrabber(
             val aScheme = origin.scheme?.lowercase()
             val cScheme = c.scheme?.lowercase()
             if (cScheme != "http" && cScheme != "https") return false
-            if (aScheme == null || cScheme == null) return false
-            if (aScheme != cScheme) return false
+            if (aScheme == null || aScheme != cScheme) return false
             if (!origin.host.equals(c.host, ignoreCase = true)) return false
             val aPort = if (origin.port > 0) origin.port else defaultPort(aScheme)
             val cPort = if (c.port > 0) c.port else defaultPort(cScheme)

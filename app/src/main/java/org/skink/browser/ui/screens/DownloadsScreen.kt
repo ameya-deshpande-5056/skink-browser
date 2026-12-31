@@ -360,16 +360,18 @@ fun DownloadsScreen(
                             } else if (rec.status == DownloadStatus.COMPLETED && fileExists && !selectionMode) {
                                 TextButton(
                                     onClick = {
-                                        val uri = if (isContentUri) {
-                                            android.net.Uri.parse(rec.targetPath)
-                                        } else {
-                                            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", File(rec.targetPath))
+                                        runCatching {
+                                            val uri = if (isContentUri) {
+                                                android.net.Uri.parse(rec.targetPath)
+                                            } else {
+                                                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", File(rec.targetPath))
+                                            }
+                                            val intent = Intent(Intent.ACTION_VIEW).apply {
+                                                setDataAndType(uri, "*/*")
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            context.startActivity(Intent.createChooser(intent, "Open with"))
                                         }
-                                        val intent = Intent(Intent.ACTION_VIEW).apply {
-                                            setDataAndType(uri, "*/*")
-                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                        }
-                                        runCatching { context.startActivity(Intent.createChooser(intent, "Open with")) }.getOrNull()
                                     },
                                     modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
                                 ) {

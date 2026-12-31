@@ -50,6 +50,9 @@ import org.skink.browser.data.ReadingListEntry
 import org.skink.browser.data.SavedSession
 import org.skink.browser.data.SavedTab
 import org.skink.browser.data.SiteSettingEntry
+import org.skink.browser.downloads.BlobChunkAssembler
+import org.skink.browser.downloads.BlobDownload
+import org.skink.browser.downloads.BlobEndReply
 import org.skink.browser.downloads.DownloadCategories
 import org.skink.browser.downloads.DownloadRequest
 import org.skink.browser.features.AutofillVaultData
@@ -126,6 +129,7 @@ class TabManager(
     private val onInstallXpiUrl: ((Uri) -> Unit),
     private val onExternalDownload: ((DownloadRequest) -> Unit),
     private val onExternalMagnet: ((String, Boolean) -> Unit),
+    private val onExternalBlob: ((BlobDownload) -> Unit) = {},
     private val onRequestFileUpload: ((Array<String>?, Boolean, (Array<Uri>?) -> Unit) -> Unit),
     private val onRequestAndroidPermissions: ((Array<String>, (Boolean) -> Unit) -> Unit),
     private val onRuntimeSettingsChanged: ((BrowserSettings) -> Unit),
@@ -161,6 +165,7 @@ class TabManager(
     private var pendingRenderedGrab: ((Result<RenderedPageSnapshot>) -> Unit)? = null
     private var pendingGrabToken: Any? = null
     private val grabAssembler = GrabChunkAssembler()
+    private val blobAssembler = BlobChunkAssembler(File(appContext.cacheDir, "blob_staging"))
     private val pageLoadWaiters = mutableMapOf<String, MutableList<CompletableDeferred<Boolean>>>()
     @Volatile private var suppressHistoryRecording = false
 
@@ -202,6 +207,24 @@ class TabManager(
                                 handleGrabPageMessage(obj)
                                 return null
                             }
+                            "blobStart" -> {
+                                handleBlobStart(obj)
+                                return null
+                            }
+                            "blobChunk" -> {
+                                handleBlobChunk(obj)
+                                return null
+                            }
+                            "blobEnd" -> {
+                                return handleBlobEnd(obj)
+                            }
+                            "blobError" -> {
+                                handleBlobError(obj)
+                                return null
+                            }
+                            "mediaCaptured" -> {
+                                showToast("Media detected. Downloading media file.")
+                            }
                         }
                         val url = obj.optString("url")
                         if (url.isBlank()) return null
@@ -224,6 +247,61 @@ class TabManager(
                     }
                 }, "skink_capture")
             }
+    }
+
+    private fun handleBlobStart(obj: org.json.JSONObject) {
+        val activePrivate = _state.value.tabs.firstOrNull { it.id == _state.value.activeTabId }?.isPrivate == true
+        blobAssembler.start(
+            blobId = obj.optString("blobId"),
+            url = obj.optString("url"),
+            fileName = obj.optString("filename"),
+            mimeType = obj.optString("mimeType"),
+            expectedBytes = obj.optLong("size", -1L),
+            pageTitle = obj.optString("pageTitle"),
+            isPrivateTab = activePrivate
+        )
+    }
+
+    private fun handleBlobChunk(obj: org.json.JSONObject) {
+        val ok = blobAssembler.chunk(
+            blobId = obj.optString("blobId"),
+            seq = obj.optInt("seq", -1),
+            base64 = obj.optString("chunk")
+        )
+        if (!ok) blobAssembler.cancelIfActive(obj.optString("blobId"))
+    }
+
+    private fun handleBlobEnd(obj: org.json.JSONObject): GeckoResult<Any>? {
+        val result = blobAssembler.finish(obj.optString("blobId"), obj.optInt("total", -1))
+        return try {
+            result.onSuccess { blob ->
+                onExternalBlob(blob)
+                showToast("Saved ${blob.fileName}")
+            }.onFailure { err ->
+                showToast("Blob download failed: ${err.message ?: "unknown error"}")
+            }
+            val reply = BlobEndReply.from(result)
+            val json = org.json.JSONObject().apply {
+                put("ok", reply.ok)
+                if (!reply.ok) put("error", reply.error ?: "Blob download failed")
+            }
+            GeckoResult.fromValue(json)
+        } catch (e: Exception) {
+            showToast("Blob download failed: ${e.message ?: "unknown error"}")
+            val reply = BlobEndReply.fromException(e)
+            val json = org.json.JSONObject().apply {
+                put("ok", reply.ok)
+                if (!reply.ok) put("error", reply.error ?: "Blob download failed")
+            }
+            GeckoResult.fromValue(json)
+        }
+    }
+
+    private fun handleBlobError(obj: org.json.JSONObject) {
+        val blobId = obj.optString("blobId")
+        val message = obj.optString("error").ifBlank { "This blob cannot be fetched" }
+        blobAssembler.fail(blobId, message)
+        showToast("Blob download failed: $message")
     }
 
     private fun attachRuntimeDelegates() {
@@ -349,13 +427,20 @@ class TabManager(
      * The trigger is a WebExtension browser action click; the result comes back over native messaging.
      */
     fun requestRenderedPage(timeoutMs: Long = 20000L, onResult: (Result<RenderedPageSnapshot>) -> Unit) {
+        requestRenderedPageInternal(Any(), timeoutMs, onResult)
+    }
+
+    private fun requestRenderedPageInternal(
+        token: Any,
+        timeoutMs: Long,
+        onResult: (Result<RenderedPageSnapshot>) -> Unit
+    ) {
         val action = captureAction
         if (action == null) {
             onResult(Result.failure(IllegalStateException("Page capture extension is not ready")))
             return
         }
         grabAssembler.reset()
-        val token = Any()
         pendingRenderedGrab = onResult
         pendingGrabToken = token
         try {
@@ -379,10 +464,25 @@ class TabManager(
         }
     }
 
+    /** Clears any pending page capture so late extension messages are ignored. */
+    fun cancelRenderedGrab() {
+        pendingRenderedGrab = null
+        pendingGrabToken = null
+        grabAssembler.reset()
+    }
+
     suspend fun captureRenderedPage(timeoutMs: Long = 20000L): Result<RenderedPageSnapshot> =
         suspendCancellableCoroutine { cont ->
-            requestRenderedPage(timeoutMs) { res ->
+            val token = Any()
+            requestRenderedPageInternal(token, timeoutMs) { res ->
                 if (cont.isActive) cont.resume(res)
+            }
+            cont.invokeOnCancellation {
+                if (pendingGrabToken === token) {
+                    pendingRenderedGrab = null
+                    pendingGrabToken = null
+                    grabAssembler.reset()
+                }
             }
         }
 

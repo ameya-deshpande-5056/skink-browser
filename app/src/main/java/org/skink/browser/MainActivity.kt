@@ -178,6 +178,15 @@ class MainActivity : FragmentActivity() {
                     Toast.makeText(this@MainActivity, "Download started", Toast.LENGTH_SHORT).show()
                 }
             },
+            onExternalBlob = { blob ->
+                downloadEngine.importLocalFile(
+                    sourceFile = blob.file,
+                    displayName = blob.fileName,
+                    url = blob.url,
+                    pageTitle = blob.pageTitle,
+                    isPrivateTab = blob.isPrivateTab
+                )
+            },
             onExternalMagnet = { magnet, isPrivate ->
                 if (!isPrivate && !torrentEngine.policy.askBeforeAdding) {
                     torrentEngine.addMagnet(magnet, isPrivateTab = false)
