@@ -75,6 +75,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,6 +84,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -125,7 +128,7 @@ import org.skink.browser.update.AppUpdater
 import org.skink.browser.update.UpdateCheckResult
 import java.io.File
 
-private enum class ActiveSheet { NONE, TABS, BOOKMARKS, HISTORY, EXTENSIONS, PASSWORDS }
+private enum class ActiveSheet { NONE, TABS, BOOKMARKS, HISTORY, READING_LIST, EXTENSIONS, PASSWORDS }
 private enum class ActiveFullScreen { NONE, DOWNLOADS, SETTINGS }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -173,6 +176,17 @@ fun BrowserScreen(
 
     val isBookmarked = remember(uiState.bookmarks, activeTab?.url) {
         activeTab != null && uiState.bookmarks.any { it.url == activeTab.url }
+    }
+    val addressFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(isEditingAddress) {
+        if (isEditingAddress) runCatching { addressFocusRequester.requestFocus() }
+    }
+    LaunchedEffect(uiState.focusAddressBar) {
+        if (uiState.focusAddressBar) {
+            isEditingAddress = true
+            tabManager.clearAddressBarFocus()
+        }
     }
 
     if (activeFullScreen == ActiveFullScreen.DOWNLOADS) {
@@ -320,6 +334,7 @@ fun BrowserScreen(
                             extState.actions.forEach { act ->
                                 AssistChip(
                                     onClick = { extensionManager.triggerAction(act) },
+                                    modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin),
                                     label = {
                                         val badge = act.badgeText?.takeIf { it.isNotBlank() }?.let { " $it" }.orEmpty()
                                         Text("${act.title.take(16)}$badge", maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -407,7 +422,7 @@ fun BrowserScreen(
                                                 tabManager.loadInput(urlInput)
                                             }
                                         ),
-                                        modifier = Modifier.weight(1f),
+                                        modifier = Modifier.weight(1f).focusRequester(addressFocusRequester),
                                         decorationBox = { inner ->
                                             if (urlInput.isEmpty()) {
                                                 Text(
@@ -546,6 +561,21 @@ fun BrowserScreen(
                                     text = { Text(if (activeTab?.desktopMode == true) "Mobile site" else "Desktop site") },
                                     leadingIcon = { Icon(Icons.Rounded.DesktopWindows, null) },
                                     onClick = { showMenu = false; tabManager.toggleDesktopMode() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Add to reading list") },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Rounded.MenuBook, null) },
+                                    onClick = { showMenu = false; tabManager.addToReadingList() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Reading list") },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Rounded.MenuBook, null) },
+                                    onClick = { showMenu = false; activeSheet = ActiveSheet.READING_LIST }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Add to home screen") },
+                                    leadingIcon = { Icon(Icons.Rounded.Share, null) },
+                                    onClick = { showMenu = false; tabManager.pinCurrentSiteToHomeScreen() }
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Reader view") },
@@ -741,7 +771,14 @@ fun BrowserScreen(
                                     Text("Reopen")
                                 }
                             }
-                            TextButton(onClick = { tabManager.newTab(isPrivate = true); activeSheet = ActiveSheet.NONE }) {
+                            TextButton(onClick = {
+                                activeSheet = ActiveSheet.NONE
+                                if (uiState.settings.biometricLockPrivateTabs && !uiState.privateTabsUnlocked) {
+                                    onRequestPrivateUnlock { tabManager.newTab(isPrivate = true) }
+                                } else {
+                                    tabManager.newTab(isPrivate = true)
+                                }
+                            }) {
                                 Text("Private")
                             }
                             TextButton(onClick = { tabManager.newTab(); activeSheet = ActiveSheet.NONE }) {
@@ -768,7 +805,14 @@ fun BrowserScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .sizeIn(minHeight = SkinkSpacing.touchTargetMin)
-                                    .clickable { tabManager.selectTab(tab.id); activeSheet = ActiveSheet.NONE }
+                                    .clickable {
+                                        activeSheet = ActiveSheet.NONE
+                                        if (tab.isPrivate && uiState.settings.biometricLockPrivateTabs && !uiState.privateTabsUnlocked) {
+                                            onRequestPrivateUnlock { tabManager.selectTab(tab.id) }
+                                        } else {
+                                            tabManager.selectTab(tab.id)
+                                        }
+                                    }
                                     .padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.sm),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -866,6 +910,65 @@ fun BrowserScreen(
                                 ) {
                                     Text(h.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(h.url, style = MaterialTheme.typography.bodySmall, color = SkinkThemeTokens.semantic.mutedText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                ActiveSheet.READING_LIST -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.sm),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Reading list", style = MaterialTheme.typography.titleMedium)
+                        Row {
+                            TextButton(onClick = {
+                                tabManager.addToReadingList(saveOffline = true)
+                                activeSheet = ActiveSheet.NONE
+                            }) { Text("Save offline") }
+                            TextButton(onClick = {
+                                tabManager.addToReadingList()
+                                activeSheet = ActiveSheet.NONE
+                            }) { Text("Add page") }
+                        }
+                    }
+                    HorizontalDivider(color = SkinkThemeTokens.semantic.divider)
+                    if (uiState.readingList.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxWidth().height(240.dp)) {
+                            SkinkStateView(
+                                kind = UiStateKind.EMPTY,
+                                title = "No saved pages yet",
+                                message = "Add the current page to read it later or save it offline."
+                            )
+                        }
+                    } else {
+                        LazyColumn(modifier = Modifier.fillMaxWidth().padding(bottom = SkinkSpacing.xl)) {
+                            items(uiState.readingList, key = { it.url }) { item ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                                        .clickable { tabManager.loadInput(item.url); activeSheet = ActiveSheet.NONE }
+                                        .padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.sm),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(item.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            if (item.offlineFileName != null) "Saved offline · ${item.url}" else item.url,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = SkinkThemeTokens.semantic.mutedText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    SkinkTouchIconButton(
+                                        icon = Icons.Rounded.Close,
+                                        contentDescription = "Remove ${item.title}",
+                                        onClick = { tabManager.removeFromReadingList(item.url) }
+                                    )
                                 }
                             }
                         }

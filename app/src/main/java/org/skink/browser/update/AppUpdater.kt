@@ -127,6 +127,18 @@ class AppUpdater(
     suspend fun downloadVerifyAndInstall(update: UpdateCheckResult.Available): Result<Unit> =
         withContext(Dispatchers.IO) {
             runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                    !context.packageManager.canRequestPackageInstalls()
+                ) {
+                    withContext(Dispatchers.Main) {
+                        val intent = Intent(
+                            android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            android.net.Uri.parse("package:${context.packageName}")
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        runCatching { context.startActivity(intent) }
+                    }
+                    error("Allow installs from this source in Settings, then check for updates again.")
+                }
                 val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
                 val apkFile = File(updatesDir, update.apkAsset.name)
                 http.newCall(Request.Builder().url(update.apkAsset.downloadUrl).build()).execute().use { resp ->

@@ -19,6 +19,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -104,6 +105,12 @@ fun SettingsScreen(
                 onCheckedChange = { v -> onUpdateSettings { it.copy(trackingProtectionEnabled = v) } }
             )
             SkinkSettingSwitchRow(
+                title = "Safe Browsing",
+                subtitle = "Warn about malware, phishing, and harmful sites",
+                checked = settings.safeBrowsingEnabled,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(safeBrowsingEnabled = v) } }
+            )
+            SkinkSettingSwitchRow(
                 title = "Global Privacy Control",
                 subtitle = "Send a Do Not Sell or Share signal to websites",
                 checked = settings.gpcEnabled,
@@ -151,7 +158,7 @@ fun SettingsScreen(
                 Text("DNS-over-HTTPS", style = MaterialTheme.typography.bodyLarge)
                 Spacer(Modifier.height(SkinkSpacing.xs))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(SkinkSpacing.sm)) {
-                    listOf(DohOption.OFF, DohOption.CLOUDFLARE, DohOption.QUAD9, DohOption.GOOGLE).forEach { opt ->
+                    listOf(DohOption.OFF, DohOption.CLOUDFLARE, DohOption.QUAD9, DohOption.GOOGLE, DohOption.CUSTOM).forEach { opt ->
                         val label = when (opt) {
                             DohOption.OFF -> "System"
                             DohOption.CLOUDFLARE -> "Cloudflare"
@@ -165,6 +172,16 @@ fun SettingsScreen(
                             label = { Text(label) }
                         )
                     }
+                }
+                if (settings.dohOption == DohOption.CUSTOM) {
+                    Spacer(Modifier.height(SkinkSpacing.xs))
+                    OutlinedTextField(
+                        value = settings.dohCustomUrl,
+                        onValueChange = { v -> onUpdateSettings { it.copy(dohCustomUrl = v.trim()) } },
+                        label = { Text("Custom DoH URL (https://…)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
 
@@ -187,7 +204,8 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(SkinkSpacing.xs)
             ) {
                 Text(
-                    "Safe Browsing is active. Passkeys are not working until Google approves ${BuildConfig.APPLICATION_ID} for privileged browser access.",
+                    (if (settings.safeBrowsingEnabled) "Safe Browsing is active." else "Safe Browsing is off.") +
+                        " Passkeys are not working until Google approves ${BuildConfig.APPLICATION_ID} for privileged browser access.",
                     style = MaterialTheme.typography.bodySmall,
                     color = SkinkThemeTokens.semantic.mutedText
                 )
