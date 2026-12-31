@@ -1,0 +1,125 @@
+name: Build, Test, and Auto-Update Skink
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  check-geckoview:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    outputs:
+      updated: ${{ steps.check.outputs.updated }}
+      new_version: ${{ steps.check.outputs.new_version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: check
+        run: |
+          CURRENT=$(grep '^geckoview = ' gradle/libs.versions.toml | cut -d'"' -f2)
+          LATEST=$(curl -sL "https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview/maven-metadata.xml" | grep -o '<release>[^<]*</release>' | sed 's/<[^>]*>//g')
+          echo "Current=$CURRENT Latest=$LATEST"
+          if [ -n "$LATEST" ] && [ "$LATEST" != "$CURRENT" ]; then
+            sed -i "s/^geckoview = \".*\"/geckoview = \"$LATEST\"/" gradle/libs.versions.toml
+            echo "updated=true" >> "$GITHUB_OUTPUT"
+            echo "new_version=$LATEST" >> "$GITHUB_OUTPUT"
+          else
+            echo "updated=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Commit bumped GeckoView version
+        if: steps.check.outputs.updated == 'true'
+        run: |
+          git config user.name "skink-bot"
+          git config user.email "skink-bot@users.noreply.github.com"
+          git commit -am "chore: bump GeckoView to ${{ steps.check.outputs.new_version }}"
+          git push
+
+  build-and-test:
+    needs: [ check-geckoview ]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Decode release keystore (if configured)
+        if: ${{ secrets.SKINK_KEYSTORE_BASE64 != '' }}
+        env:
+          SKINK_KEYSTORE_BASE64: ${{ secrets.SKINK_KEYSTORE_BASE64 }}
+        run: |
+          echo "$SKINK_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/skink-release.jks"
+          echo "SKINK_KEYSTORE_PATH=$RUNNER_TEMP/skink-release.jks" >> "$GITHUB_ENV"
+
+      - name: Run unit tests
+        run: ./gradlew --no-daemon testDebugUnitTest
+
+      - name: Run lint
+        run: ./gradlew --no-daemon lintDebug
+
+      - name: Build arm64-v8a release APK
+        env:
+          SKINK_KEYSTORE_PASSWORD: ${{ secrets.SKINK_KEYSTORE_PASSWORD }}
+          SKINK_KEY_ALIAS: ${{ secrets.SKINK_KEY_ALIAS }}
+          SKINK_KEY_PASSWORD: ${{ secrets.SKINK_KEY_PASSWORD }}
+        run: ./gradlew --no-daemon assembleRelease -PsingleAbi=arm64-v8a
+
+      - name: Build armeabi-v7a release APK
+        env:
+          SKINK_KEYSTORE_PASSWORD: ${{ secrets.SKINK_KEYSTORE_PASSWORD }}
+          SKINK_KEY_ALIAS: ${{ secrets.SKINK_KEY_ALIAS }}
+          SKINK_KEY_PASSWORD: ${{ secrets.SKINK_KEY_PASSWORD }}
+        run: ./gradlew --no-daemon assembleRelease -PsingleAbi=armeabi-v7a
+
+      - name: Package release artifacts, licenses, source & SHA256SUMS
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/release/*.apk dist/
+          cp LICENSE THIRD_PARTY_LICENSES.md dist/
+          git archive --format=tar.gz --prefix=skink-src/ -o dist/skink-source.tar.gz HEAD
+          (cd dist && sha256sum *.apk skink-source.tar.gz > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: skink-release-apks
+          path: dist/
+
+      - name: Publish GitHub Release on tag or GeckoView bump
+        if: (startsWith(github.ref, 'refs/tags/v') || needs.check-geckoview.outputs.updated == 'true') && secrets.SKINK_KEYSTORE_BASE64 != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v0.1.{0}', github.run_number) }}
+          generate_release_notes: true
+          files: dist/*
+
+      - name: Open issue on scheduled failure
+        if: failure() && github.event_name == 'schedule'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: 'Automated Skink build/update failed',
+              body: `Scheduled workflow run failed: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}. Previous release remains intact.`
+            });
