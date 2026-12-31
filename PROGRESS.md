@@ -38,7 +38,9 @@
    - **Warnings:** removed the `TRIM_MEMORY_RUNNING_LOW` deprecation warning and one `runCatching` warning.
    - Tests: 54 pass (`SidxAndDrmTest` 4 new). `lintDebug` clean. `assembleDebug` passes. Device install still blocked (`INSTALL_FAILED_USER_RESTRICTED`).
 
+10. JS-rendered site grabber (workaround): added a `browser_action` to the built-in `skink-capture` WebExtension and an app trigger through `WebExtension.Action.click()`. The background script asks the content script to serialize the active page DOM (`outerHTML`, title, URL, rendered asset URLs) and sends it to the app through native messaging (`type=grabPage`). `TabManager.requestRenderedPage` manages a 9-second timeout; `SiteGrabber.grab` accepts rendered HTML and prefetched assets for the start page, then crawls linked pages statically. Tests: 56 pass (`RenderedSiteGrabberTest` 2 new). `lintDebug` clean; `assembleDebug` passes; JS syntax and manifest JSON checked. Device test not possible (install blocked).
+
 ## Next steps
 - Rebuild the debug APK and install on the phone when "Install via USB" is enabled.
 - Verify on device: session restore after force-stop, HLS + DASH downloads (including `SegmentBase`), site grabber, magnet add/pause/resume, torrent file picker, download list after restart, private-tab download isolation, external link prompt, share/search intents, encrypted backup/restore, tab groups, domain rules, queue manager, screenshot block, extension tab delegates, biometric lock, Safe Browsing toggle.
-- Accepted limits in `AUDIT.md`: device measurements blocked by phone setting, English-only UI, JS-rendered site grabber, two Compose text API deprecation warnings, D3 native messaging not planned.
+- Accepted limits in `AUDIT.md`: device measurements blocked by phone setting, English-only UI, linked pages in a site grab are static, two Compose text API deprecation warnings, D3 native messaging not planned.

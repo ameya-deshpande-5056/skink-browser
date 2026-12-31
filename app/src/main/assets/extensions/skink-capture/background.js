@@ -36,6 +36,28 @@ browser.webRequest.onHeadersReceived.addListener(
   ["blocking", "responseHeaders"]
 );
 
+if (browser.browserAction && browser.browserAction.onClicked) {
+  browser.browserAction.onClicked.addListener((tab) => {
+    if (!tab || tab.id == null) return;
+    browser.tabs
+      .sendMessage(tab.id, { type: "grabRenderedPage" })
+      .then((response) => {
+        browser.runtime.sendNativeMessage(
+          "skink_capture",
+          response || { type: "grabPage", ok: false, url: tab.url || "", error: "Empty page response" }
+        );
+      })
+      .catch((err) => {
+        browser.runtime.sendNativeMessage("skink_capture", {
+          type: "grabPage",
+          ok: false,
+          url: tab.url || "",
+          error: String(err)
+        });
+      });
+  });
+}
+
 browser.runtime.onMessage.addListener((msg, sender) => {
   if (!msg || !msg.url) return;
   if (msg.type === "clickDownload" || msg.type === "mediaCaptured") {

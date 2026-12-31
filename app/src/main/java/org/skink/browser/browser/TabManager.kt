@@ -56,6 +56,13 @@ import java.io.File
 import java.net.URLEncoder
 import java.util.UUID
 
+data class RenderedPageSnapshot(
+    val url: String,
+    val title: String,
+    val html: String,
+    val assets: List<String>
+)
+
 data class TabUiState(
     val id: String,
     val url: String = "about:blank",
@@ -146,17 +153,35 @@ class TabManager(
         restoreOrCreateInitialTab()
     }
 
+    @Volatile private var captureAction: WebExtension.Action? = null
+    private var pendingRenderedGrab: ((Result<RenderedPageSnapshot>) -> Unit)? = null
+    private var pendingGrabToken: Any? = null
+
     private fun installBuiltInCaptureExtension() {
         runtime.webExtensionController
             .installBuiltIn("resource://android/assets/extensions/skink-capture/")
             .accept { ext ->
-                ext?.setMessageDelegate(object : WebExtension.MessageDelegate {
+                ext ?: return@accept
+                ext.setActionDelegate(object : WebExtension.ActionDelegate {
+                    override fun onBrowserAction(
+                        extension: WebExtension,
+                        session: GeckoSession?,
+                        action: WebExtension.Action
+                    ) {
+                        captureAction = action
+                    }
+                })
+                ext.setMessageDelegate(object : WebExtension.MessageDelegate {
                     override fun onMessage(
                         nativeApp: String,
                         message: Any,
                         sender: WebExtension.MessageSender
                     ): GeckoResult<Any>? {
                         val obj = message as? org.json.JSONObject ?: return null
+                        if (obj.optString("type") == "grabPage") {
+                            handleGrabPageMessage(obj)
+                            return null
+                        }
                         val url = obj.optString("url")
                         if (url.isBlank()) return null
                         val activePrivate = _state.value.tabs.firstOrNull { it.id == _state.value.activeTabId }?.isPrivate == true
@@ -236,6 +261,70 @@ class TabManager(
     }
 
     fun getActiveSession(): GeckoSession? = _state.value.activeTabId?.let { sessions[it] }
+
+    private fun handleGrabPageMessage(obj: org.json.JSONObject) {
+        val callback = pendingRenderedGrab
+        pendingRenderedGrab = null
+        pendingGrabToken = null
+        if (callback == null) return
+        val html = obj.optString("html")
+        val ok = obj.optBoolean("ok", true)
+        if (!ok || html.isBlank()) {
+            val error = obj.optString("error").ifBlank { "Page returned no HTML" }
+            callback(Result.failure(IllegalStateException(error)))
+            return
+        }
+        val assets = mutableListOf<String>()
+        obj.optJSONArray("assets")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val a = arr.optString(i)
+                if (a.isNotBlank()) assets.add(a)
+            }
+        }
+        callback(
+            Result.success(
+                RenderedPageSnapshot(
+                    url = obj.optString("url"),
+                    title = obj.optString("title"),
+                    html = html,
+                    assets = assets
+                )
+            )
+        )
+    }
+
+    /**
+     * Asks the built-in capture extension to serialize the active page DOM after scripts ran.
+     * The trigger is a WebExtension browser action click; the result comes back over native messaging.
+     */
+    fun requestRenderedPage(timeoutMs: Long = 9000L, onResult: (Result<RenderedPageSnapshot>) -> Unit) {
+        val action = captureAction
+        if (action == null) {
+            onResult(Result.failure(IllegalStateException("Page capture extension is not ready")))
+            return
+        }
+        val token = Any()
+        pendingRenderedGrab = onResult
+        pendingGrabToken = token
+        try {
+            action.click()
+        } catch (e: Exception) {
+            if (pendingGrabToken === token) {
+                pendingRenderedGrab = null
+                pendingGrabToken = null
+                onResult(Result.failure(e))
+            }
+            return
+        }
+        scope.launch {
+            delay(timeoutMs)
+            if (pendingGrabToken === token) {
+                pendingRenderedGrab = null
+                pendingGrabToken = null
+                onResult(Result.failure(IllegalStateException("Page capture timed out")))
+            }
+        }
+    }
 
     fun newTab(
         url: String = "about:blank",

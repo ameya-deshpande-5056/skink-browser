@@ -661,14 +661,22 @@ fun BrowserScreen(
                                         if (!pageUrl.startsWith("http://") && !pageUrl.startsWith("https://")) return@DropdownMenuItem
                                         val baseDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
                                         val outDir = File(baseDir, "sites")
-                                        scope.launch {
-                                            tabManager.showToast("Saving site pages…")
-                                            val result = SiteGrabber(OkHttpClient(), outDir)
-                                                .grab(pageUrl, SiteGrabberOptions(depth = 1, maxPages = 30, saveAssets = true))
-                                            result.onSuccess { r ->
-                                                tabManager.showToast("Saved ${r.savedPages.size} page(s) to Downloads/sites")
-                                            }.onFailure { e ->
-                                                tabManager.showToast("Site save failed: ${e.message ?: "unknown error"}")
+                                        tabManager.showToast("Capturing rendered page…")
+                                        tabManager.requestRenderedPage { renderedResult ->
+                                            val rendered = renderedResult.getOrNull()
+                                            scope.launch {
+                                                val result = SiteGrabber(OkHttpClient(), outDir).grab(
+                                                    startUrl = pageUrl,
+                                                    options = SiteGrabberOptions(depth = 1, maxPages = 30, saveAssets = true),
+                                                    renderedHtml = rendered?.html,
+                                                    prefetchedAssets = rendered?.assets.orEmpty()
+                                                )
+                                                result.onSuccess { r ->
+                                                    val suffix = if (rendered != null) " (rendered)" else ""
+                                                    tabManager.showToast("Saved ${r.savedPages.size} page(s) to Downloads/sites$suffix")
+                                                }.onFailure { e ->
+                                                    tabManager.showToast("Site save failed: ${e.message ?: "unknown error"}")
+                                                }
                                             }
                                         }
                                     }

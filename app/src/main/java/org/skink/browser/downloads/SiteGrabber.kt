@@ -33,7 +33,9 @@ class SiteGrabber(
     suspend fun grab(
         startUrl: String,
         options: SiteGrabberOptions = SiteGrabberOptions(),
-        onProgress: (done: Int, queued: Int) -> Unit = { _, _ -> }
+        onProgress: (done: Int, queued: Int) -> Unit = { _, _ -> },
+        renderedHtml: String? = null,
+        prefetchedAssets: List<String> = emptyList()
     ): Result<SiteGrabResult> = withContext(Dispatchers.IO) {
         runCatching {
             val origin = URI(startUrl)
@@ -41,10 +43,14 @@ class SiteGrabber(
             require(scheme == "http" || scheme == "https") { "Only HTTP and HTTPS pages can be saved" }
             val maxDepth = options.depth.coerceIn(0, 5)
             val maxPages = options.maxPages.coerceIn(1, 200)
+            val startKey = normalizeUrl(startUrl)
 
             val visited = mutableSetOf<String>()
             val saved = mutableListOf<File>()
             val assets = linkedSetOf<String>()
+            if (options.saveAssets) {
+                prefetchedAssets.filter { it.startsWith("http://") || it.startsWith("https://") }.forEach { assets.add(it) }
+            }
             data class Item(val url: String, val depth: Int)
             val queue = ArrayDeque<Item>()
             queue.add(Item(startUrl, 0))
@@ -55,17 +61,21 @@ class SiteGrabber(
                 if (!visited.add(key)) continue
                 if (!isSameOrigin(origin, item.url)) continue
 
-                val request = Request.Builder().url(item.url).build()
-                val fetched = runCatching {
-                    http.newCall(request).execute().use { resp ->
-                        val ct = resp.header("Content-Type").orEmpty()
-                        if (!resp.isSuccessful || (ct.isNotEmpty() && !ct.contains("html", true))) {
-                            null
-                        } else {
-                            resp.body.string().takeIf { it.isNotBlank() }
+                val fetched = if (key == startKey && renderedHtml != null) {
+                    renderedHtml.takeIf { it.isNotBlank() }
+                } else {
+                    val request = Request.Builder().url(item.url).build()
+                    runCatching {
+                        http.newCall(request).execute().use { resp ->
+                            val ct = resp.header("Content-Type").orEmpty()
+                            if (!resp.isSuccessful || (ct.isNotEmpty() && !ct.contains("html", true))) {
+                                null
+                            } else {
+                                resp.body.string().takeIf { it.isNotBlank() }
+                            }
                         }
-                    }
-                }.getOrNull() ?: continue
+                    }.getOrNull()
+                } ?: continue
 
                 val target = fileForUrl(item.url) ?: continue
                 val parent = outputDir.canonicalFile
@@ -96,7 +106,7 @@ class SiteGrabber(
             SiteGrabResult(
                 savedPages = saved,
                 discoveredAssets = assets.toList(),
-                jsRenderedUnavailable = options.jsRendered
+                jsRenderedUnavailable = options.jsRendered && renderedHtml == null
             )
         }
     }

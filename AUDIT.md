@@ -171,6 +171,11 @@
 - **Screenshot block:** New setting "Block screenshots in private tabs" (`blockScreenshotsInPrivate`); `MainActivity` adds `FLAG_SECURE` while a private tab is active and the setting is on.
 - **Warnings:** Replaced deprecated `TRIM_MEMORY_RUNNING_LOW` use with a named level constant; removed one `runCatching` warning.
 
+### DEF-28 — JS-rendered site grabber via built-in capture extension (P2, fixed)
+- **Evidence:** `SiteGrabber` only fetched static HTML with OkHttp; pages built by JavaScript saved empty shells. GeckoView 162 has no script-evaluation call on `GeckoSession` and no direct app-to-extension message API.
+- **Fix:** Added a `browser_action` to the built-in `skink-capture` extension and an action delegate in `TabManager`. "Save site offline" calls `WebExtension.Action.click()` to trigger the extension. The background script asks the content script for the rendered page (`outerHTML`, title, URL, and rendered asset URLs) and returns it through `sendNativeMessage` with `type=grabPage`. `TabManager.requestRenderedPage` has a 9-second timeout and routes the result to `SiteGrabber.grab`, which saves the rendered HTML and uses the prefetched asset URLs for the start page. Linked pages are still fetched statically. A failure falls back to the static fetch.
+- **Tests:** `RenderedSiteGrabberTest` (rendered HTML and prefetched assets saved for start page; static fallback flagged when JS mode is requested without rendered HTML). JS syntax and manifest JSON were checked with node and python. Device behavior is unverified.
+
 ---
 
 ## Open Defects
@@ -186,7 +191,7 @@
 
 ## Accepted / Not Done
 
-- **Site grabber JS-rendered DOM mode:** GeckoView 162 has no script-evaluation API on `GeckoSession` and no app-to-extension message channel. Static crawl and asset discovery work. This is a platform limit, not a code gap.
+- **Site grabber linked pages:** the active page uses the rendered DOM, but linked pages in the same grab are fetched statically. Blob media URLs are not downloaded. Login-only pages work only while that tab is logged in.
 - **Localisation (O-12):** UI strings remain English in Kotlin. Extracting them to `strings.xml` and translating is a separate, larger task; this cycle keeps English-only UI for the GitHub release.
 - **Device verification (O-10, O-11, O-13):** install on the connected phone still fails with `INSTALL_FAILED_USER_RESTRICTED` because "Install via USB" is off. Cold-start, memory, accessibility, and release-size checks wait for that.
 - **D3 native messaging:** the built-in capture extension covers the extension messaging use case; no separate native host app is planned.
