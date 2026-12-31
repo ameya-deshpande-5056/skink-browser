@@ -80,6 +80,40 @@ class DashAndGrabberTest {
     }
 
     @Test
+    fun dashParser_mergesMultiPeriodAndSelectsSubtitles() {
+        val mpd = """
+            <MPD mediaPresentationDuration="PT8S">
+              <Period id="p1" duration="PT4S">
+                <AdaptationSet mimeType="video/mp4">
+                  <SegmentTemplate timescale="1" duration="4" initialization="init.mp4" media="v-${'$'}Number${'$'}.m4s" startNumber="1"/>
+                  <Representation id="v" bandwidth="1000"/>
+                </AdaptationSet>
+              </Period>
+              <Period id="p2" duration="PT4S">
+                <AdaptationSet mimeType="video/mp4">
+                  <SegmentTemplate timescale="1" duration="4" initialization="init.mp4" media="v-${'$'}Number${'$'}.m4s" startNumber="3"/>
+                  <Representation id="v" bandwidth="1000"/>
+                </AdaptationSet>
+                <AdaptationSet contentType="text" lang="en">
+                  <SegmentList><SegmentURL media="sub-1.vtt"/><SegmentURL media="sub-2.vtt"/></SegmentList>
+                  <Representation id="en" bandwidth="0" mimeType="text/vtt"/>
+                </AdaptationSet>
+              </Period>
+            </MPD>
+        """.trimIndent()
+        val parsed = DashManifestParser.parse(mpd, "https://example.com/a/manifest.mpd")
+        val video = parsed.representations.first { it.id == "v" }
+        assertEquals(2, video.segments.size)
+        assertEquals(listOf("https://example.com/a/v-1.m4s", "https://example.com/a/v-3.m4s"), video.segments.map { it.uri })
+        val subs = DashManifestParser.selectSubtitles(parsed)
+        assertEquals(1, subs.size)
+        assertEquals("text/vtt", subs.single().mimeType)
+        val (bestVideo, bestAudio) = DashManifestParser.selectTracks(parsed)
+        assertEquals("v", bestVideo?.id)
+        assertTrue(bestAudio == null)
+    }
+
+    @Test
     fun dashHelpers_detectUrlAndTargetExtension() {
         assertTrue(DashDownloader.isDashUrl("https://example.com/v/manifest.mpd?token=1"))
         assertFalse(DashDownloader.isDashUrl("https://example.com/file.mp4"))

@@ -63,12 +63,13 @@ object DashManifestParser {
         }
 
         val mpdBase = resolve(childText(root, "BaseURL").orEmpty(), manifestUrl)
-        val period = firstDescendant(root, "Period") ?: root
-        val periodBase = resolve(childText(period, "BaseURL").orEmpty(), mpdBase)
-        val periodDurationSec = parseIsoDuration(period.getAttribute("duration"))
-            ?: parseIsoDuration(root.getAttribute("mediaPresentationDuration"))
-
+        val periods = children(root, "Period").ifEmpty { listOf(root) }
+        val mpdDuration = parseIsoDuration(root.getAttribute("mediaPresentationDuration"))
         val reps = mutableListOf<DashRepresentation>()
+        val repIndex = linkedMapOf<String, Int>()
+        periods.forEach { period ->
+        val periodBase = resolve(childText(period, "BaseURL").orEmpty(), mpdBase)
+        val periodDurationSec = parseIsoDuration(period.getAttribute("duration")) ?: mpdDuration
         children(period, "AdaptationSet").forEach { adapt ->
             val adaptBase = resolve(childText(adapt, "BaseURL").orEmpty(), periodBase)
             val adaptMime = adapt.getAttribute("mimeType").trim()
@@ -83,6 +84,7 @@ object DashManifestParser {
                     when {
                         adaptType.equals("video", true) -> "video/mp4"
                         adaptType.equals("audio", true) -> "audio/mp4"
+                        adaptType.equals("text", true) || adaptType.equals("subtitle", true) -> "text/vtt"
                         else -> ""
                     }
                 }
@@ -134,20 +136,45 @@ object DashManifestParser {
                     else -> ""
                 }
 
-                reps.add(
-                    DashRepresentation(
-                        id = id,
-                        mimeType = repMime,
-                        bandwidth = bandwidth,
-                        codecs = codecs,
-                        initUrl = initUrl,
-                        segments = segments,
-                        singleFileUrl = singleFile
+                val key = "$id|$repMime"
+                val existingIdx = repIndex[key]
+                if (existingIdx != null && (segments.isNotEmpty() || reps[existingIdx].segments.isNotEmpty())) {
+                    val existing = reps[existingIdx]
+                    val offset = existing.segments.size
+                    val merged = existing.segments + segments.mapIndexed { i, seg -> seg.copy(index = offset + i) }
+                    reps[existingIdx] = existing.copy(
+                        initUrl = existing.initUrl.ifBlank { initUrl },
+                        segments = merged,
+                        singleFileUrl = if (merged.isEmpty()) existing.singleFileUrl.ifBlank { singleFile } else ""
                     )
-                )
+                } else {
+                    repIndex[key] = reps.size
+                    reps.add(
+                        DashRepresentation(
+                            id = id,
+                            mimeType = repMime,
+                            bandwidth = bandwidth,
+                            codecs = codecs,
+                            initUrl = initUrl,
+                            segments = segments,
+                            singleFileUrl = singleFile
+                        )
+                    )
+                }
             }
         }
+        }
         return DashManifest(representations = reps)
+    }
+
+    fun selectSubtitles(manifest: DashManifest): List<DashRepresentation> {
+        return manifest.representations.filter { rep ->
+            val mime = rep.mimeType.lowercase()
+            rep.segments.isNotEmpty() || rep.singleFileUrl.isNotBlank()
+        }.filter { rep ->
+            val mime = rep.mimeType.lowercase()
+            mime.startsWith("text/") || mime.contains("ttml") || mime.contains("vtt") || mime.contains("subtitle")
+        }
     }
 
     fun selectTracks(manifest: DashManifest): Pair<DashRepresentation?, DashRepresentation?> {
@@ -155,7 +182,11 @@ object DashManifestParser {
         val video = usable.filter { it.isVideo }.maxByOrNull { it.bandwidth }
         val audio = usable.filter { it.isAudio }.maxByOrNull { it.bandwidth }
         if (video != null || audio != null) return video to audio
-        return usable.maxByOrNull { it.bandwidth } to null
+        val media = usable.filterNot { rep ->
+            val mime = rep.mimeType.lowercase()
+            mime.startsWith("text/") || mime.contains("ttml") || mime.contains("vtt")
+        }
+        return media.maxByOrNull { it.bandwidth } to null
     }
 
     fun parseIsoDuration(raw: String?): Double? {

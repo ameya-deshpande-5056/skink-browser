@@ -41,6 +41,18 @@ class DashDownloader(private val http: OkHttpClient = OkHttpClient()) {
 
             val videoFile = video?.let { downloadRepresentation(it, File(stagingDir, "video"), headers, concurrency, ::progress) }
             val audioFile = audio?.let { downloadRepresentation(it, File(stagingDir, "audio"), headers, concurrency, ::progress) }
+            DashManifestParser.selectSubtitles(manifest).take(3).forEachIndexed { idx, rep ->
+                runCatching {
+                    val subFile = downloadRepresentation(rep, File(stagingDir, "sub_$idx"), headers, concurrency, ::progress)
+                    val ext = when {
+                        rep.mimeType.contains("ttml", true) -> "ttml"
+                        else -> "vtt"
+                    }
+                    val baseName = targetFile.nameWithoutExtension
+                    val sidecar = File(targetFile.parentFile, "$baseName.${rep.id.ifBlank { idx.toString() }}.$ext")
+                    subFile.copyTo(sidecar, overwrite = true)
+                }
+            }
 
             targetFile.parentFile?.mkdirs()
             val faststart = targetFile.extension.equals("mp4", true) || targetFile.extension.equals("mov", true)

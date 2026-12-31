@@ -171,7 +171,8 @@ data class DownloadRecord(
     val updatedAtMs: Long = System.currentTimeMillis(),
     val segments: List<SegmentInfo> = emptyList(),
     val request: DownloadRequest,
-    val errorMessage: String = ""
+    val errorMessage: String = "",
+    val displayName: String = ""
 )
 
 object DownloadCategories {
@@ -196,6 +197,32 @@ object DownloadCategories {
             ext in videos -> "Video"
             ext in images -> "Images"
             else -> "General"
+        }
+    }
+
+    fun mimeTypeForName(name: String): String {
+        val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
+        return when (ext) {
+            "mp4", "m4v" -> "video/mp4"
+            "webm" -> "video/webm"
+            "mkv" -> "video/x-matroska"
+            "mp3" -> "audio/mpeg"
+            "m4a" -> "audio/mp4"
+            "ogg", "opus" -> "audio/ogg"
+            "flac" -> "audio/flac"
+            "wav" -> "audio/wav"
+            "pdf" -> "application/pdf"
+            "zip" -> "application/zip"
+            "7z" -> "application/x-7z-compressed"
+            "rar" -> "application/vnd.rar"
+            "apk" -> "application/vnd.android.package-archive"
+            "png" -> "image/png"
+            "jpg", "jpeg" -> "image/jpeg"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "txt" -> "text/plain"
+            "html" -> "text/html"
+            else -> "application/octet-stream"
         }
     }
 
