@@ -2,7 +2,6 @@ package org.skink.browser
 
 import android.app.PictureInPictureParams
 import android.app.SearchManager
-import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
@@ -14,6 +13,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.speech.RecognizerIntent
 import android.util.Rational
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
@@ -23,6 +23,9 @@ import androidx.biometric.BiometricPrompt
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
@@ -41,9 +44,12 @@ import org.skink.browser.features.SkinkWidgetProvider
 import org.skink.browser.torrent.TorrentEngine
 import org.skink.browser.ui.BrowserScreen
 import org.skink.browser.ui.screens.OnboardingScreen
+import org.skink.browser.ui.screens.TorrentFileSelectionDialog
 import org.skink.browser.ui.theme.SkinkTheme
 import org.skink.browser.update.AppUpdater
 import java.io.File
+
+private const val TRIM_MEMORY_LOW_LEVEL = 40
 
 class MainActivity : FragmentActivity() {
 
@@ -239,6 +245,15 @@ class MainActivity : FragmentActivity() {
             val inPrivateTab = activeTab?.isPrivate == true
             val dlRecords = if (inPrivateTab) privateDlRecords else publicDlRecords
             val torrents = allTorrents.filter { it.isPrivateTab == inPrivateTab }
+            var pendingTorrent by remember { mutableStateOf<Pair<File, List<org.skink.browser.torrent.TorrentFileEntry>>?>(null) }
+
+            LaunchedEffect(inPrivateTab, uiState.settings.blockScreenshotsInPrivate) {
+                if (inPrivateTab && uiState.settings.blockScreenshotsInPrivate) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
 
             LaunchedEffect(uiState.toastMessage) {
                 uiState.toastMessage?.let { msg ->
@@ -280,8 +295,14 @@ class MainActivity : FragmentActivity() {
                             pendingTorrentCallback = { uri ->
                                 if (uri != null) {
                                     val tmp = File(cacheDir, "picked_${System.currentTimeMillis()}.torrent")
-                                    contentResolver.openInputStream(uri)?.use { inp -> tmp.outputStream().use { inp.copyTo(it) } }
-                                    torrentEngine.addTorrentFile(tmp, isPrivateTab = activeTab?.isPrivate == true)
+                                    runCatching {
+                                        contentResolver.openInputStream(uri)?.use { inp -> tmp.outputStream().use { inp.copyTo(it) } }
+                                        val entries = torrentEngine.listTorrentFiles(tmp).getOrThrow()
+                                        pendingTorrent = tmp to entries
+                                    }.onFailure {
+                                        tmp.delete()
+                                        tabManager.showToast("Could not read torrent file")
+                                    }.getOrNull()
                                 }
                             }
                             torrentPickerLauncher.launch(arrayOf("application/x-bittorrent", "*/*"))
@@ -290,13 +311,35 @@ class MainActivity : FragmentActivity() {
                             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                             }
-                            runCatching { voiceSearchLauncher.launch(intent) }
-                                .onFailure { tabManager.showToast("Voice search unavailable") }
+                            try {
+                                voiceSearchLauncher.launch(intent)
+                            } catch (_: Exception) {
+                                tabManager.showToast("Voice search unavailable")
+                            }
                         },
                         onRequestPrivateUnlock = { onUnlocked ->
                             promptBiometricUnlock(onUnlocked)
                         }
                     )
+                    pendingTorrent?.let { (file, files) ->
+                        TorrentFileSelectionDialog(
+                            fileName = file.name,
+                            files = files,
+                            onDismiss = {
+                                pendingTorrent = null
+                                file.delete()
+                            },
+                            onConfirm = { selectedIndices ->
+                                torrentEngine.addTorrentFile(
+                                    file,
+                                    isPrivateTab = activeTab?.isPrivate == true,
+                                    selectedIndices = selectedIndices
+                                )
+                                pendingTorrent = null
+                                file.delete()
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -315,7 +358,7 @@ class MainActivity : FragmentActivity() {
     @Suppress("OVERRIDE_DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+        if (level >= TRIM_MEMORY_LOW_LEVEL) {
             tabManager.unloadInactiveTabs()
             downloadEngine.shrinkBuffersForMemoryPressure()
         }

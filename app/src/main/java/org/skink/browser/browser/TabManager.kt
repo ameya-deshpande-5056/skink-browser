@@ -788,7 +788,7 @@ class TabManager(
                             File(storage.offlineDir, offlineFile).writeText(html)
                         }
                     }
-                }
+                }.getOrNull()
             }
         }
         _state.update { s ->

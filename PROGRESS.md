@@ -28,7 +28,17 @@
 ## Blocked
 - Device install of new debug build failed: `INSTALL_FAILED_USER_RESTRICTED: Install canceled by user` on 854dn7qgkbu4eiby (Android 16). Enable "Install via USB" / confirm on device, then install `app/build/outputs/apk/debug/app-debug.apk` and run the device checklist in `docs/STATUS.md`.
 
+9. Fourth remediation batch ("close what's still open"):
+   - **DASH SegmentBase:** `SidxParser` builds byte-range segments from `sidx` boxes; parser extracts init/index ranges and `RepresentationIndex`; downloader sends range requests for init and media segments. DRM refusal now matches only Widevine, PlayReady, FairPlay, SAMPLE-AES, ClearKey markers (generic `mp4protection` accepted).
+   - **Torrent picker:** `.torrent` selection opens a per-file checkbox dialog; `TorrentEngine.listTorrentFiles` validates entries; selected indices are passed to `addTorrentFile`.
+   - **Domain rules / speed / queues:** `DomainRule` serializable; `engine_settings.json` persists rules and alternate speed limit; Settings has add/remove download rules; Downloads has alternate speed-limit dialog and queue manager (max active + enabled).
+   - **Start shortcuts editor:** Settings lists shortcuts with remove and add dialog.
+   - **Post-download action:** add-download field for package name; engine launches `ACTION_VIEW` to that package with the file URI on completion.
+   - **Screenshot block:** Settings switch adds `FLAG_SECURE` while a private tab is active.
+   - **Warnings:** removed the `TRIM_MEMORY_RUNNING_LOW` deprecation warning and one `runCatching` warning.
+   - Tests: 54 pass (`SidxAndDrmTest` 4 new). `lintDebug` clean. `assembleDebug` passes. Device install still blocked (`INSTALL_FAILED_USER_RESTRICTED`).
+
 ## Next steps
-- Rebuild debug APK and install on device when USB install is enabled.
-- Verify on device: session restore after force-stop, HLS + DASH downloads, site grabber, magnet add/pause/resume, download list after restart, private-tab download isolation, extension tab delegates, biometric lock, Safe Browsing toggle.
-- Remaining open items in `AUDIT.md`: O-01 (unused request options, segmented resume), O-03 (DASH SegmentBase/subtitles), O-04 (MediaStore duplicate), O-05/O-06 (external schemes, share intents), O-07 (password CSV export/import), O-10/O-11 (performance and accessibility measurements).
+- Rebuild the debug APK and install on the phone when "Install via USB" is enabled.
+- Verify on device: session restore after force-stop, HLS + DASH downloads (including `SegmentBase`), site grabber, magnet add/pause/resume, torrent file picker, download list after restart, private-tab download isolation, external link prompt, share/search intents, encrypted backup/restore, tab groups, domain rules, queue manager, screenshot block, extension tab delegates, biometric lock, Safe Browsing toggle.
+- Accepted limits in `AUDIT.md`: device measurements blocked by phone setting, English-only UI, JS-rendered site grabber, two Compose text API deprecation warnings, D3 native messaging not planned.

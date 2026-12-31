@@ -77,6 +77,7 @@ object DohPresets {
     }
 }
 
+@Serializable
 data class DomainRule(
     val domain: String,
     val includeSubdomains: Boolean = true,

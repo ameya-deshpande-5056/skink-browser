@@ -2,6 +2,7 @@ package org.skink.browser.downloads
 
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
@@ -95,6 +96,9 @@ class DownloadEngine(
 
     init {
         store?.let { s ->
+            val engineSettings = s.loadEngineSettings()
+            domainRules = engineSettings.domainRules
+            alternateSpeedLimitBps = engineSettings.alternateSpeedLimitBps
             val saved = s.loadRecords().filterNot { it.request.isPrivateTab }
             if (saved.isNotEmpty()) {
                 _records.value = saved
@@ -144,6 +148,25 @@ class DownloadEngine(
 
     fun restoreNormalBuffers() {
         ioBufferBytes = DEFAULT_BUFFER_BYTES
+    }
+
+    fun setAlternateSpeedLimit(bytesPerSecond: Long) {
+        alternateSpeedLimitBps = bytesPerSecond.coerceAtLeast(0L)
+        persistEngineSettings()
+    }
+
+    fun addDomainRule(rule: DomainRule) {
+        domainRules = domainRules.filterNot { it.domain.equals(rule.domain, ignoreCase = true) } + rule
+        persistEngineSettings()
+    }
+
+    fun removeDomainRule(rule: DomainRule) {
+        domainRules = domainRules.filterNot { it.domain.equals(rule.domain, ignoreCase = true) }
+        persistEngineSettings()
+    }
+
+    private fun persistEngineSettings() {
+        store?.saveEngineSettings(SavedEngineSettings(domainRules = domainRules.toList(), alternateSpeedLimitBps = alternateSpeedLimitBps))
     }
 
     fun enqueue(request: DownloadRequest): String {
@@ -545,6 +568,25 @@ class DownloadEngine(
                 speedBytesPerSec = 0.0,
                 errorMessage = ""
             )
+        }
+        launchPostDownloadIntent(request.completionIntentPackage, finalTarget, publishedUri)
+    }
+
+    private fun launchPostDownloadIntent(packageName: String, finalFile: File, publishedUri: String?) {
+        val pkg = packageName.trim()
+        val ctx = appContext ?: return
+        if (pkg.isEmpty()) return
+        runCatching {
+            val uri = when {
+                publishedUri != null -> android.net.Uri.parse(publishedUri)
+                else -> androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", finalFile)
+            }
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, DownloadCategories.mimeTypeForName(finalFile.name))
+                setPackage(pkg)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            ctx.startActivity(intent)
         }
     }
 

@@ -188,6 +188,7 @@ fun BrowserScreen(
     var backupPassphrase by remember { mutableStateOf("") }
     var pendingBackupText by remember { mutableStateOf<String?>(null) }
     var restorePassphrase by remember { mutableStateOf("") }
+    var domainRulesVersion by remember { mutableStateOf(0) }
 
     val exportBookmarksLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/html")) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -285,7 +286,14 @@ fun BrowserScreen(
             onOpenSourcePage = { url ->
                 activeFullScreen = ActiveFullScreen.NONE
                 tabManager.newTab(url = url)
-            }
+            },
+            alternateSpeedLimitBps = downloadEngine.alternateSpeedLimitBps,
+            onSetAlternateSpeedLimit = { downloadEngine.setAlternateSpeedLimit(it) },
+            queueNames = downloadScheduler.queueNames(),
+            getQueueConcurrency = { downloadScheduler.getQueueConcurrency(it) },
+            isQueueEnabled = { downloadScheduler.isQueueEnabled(it) },
+            onSetQueueConcurrency = { name, value -> downloadScheduler.setQueueConcurrency(name, value) },
+            onSetQueueEnabled = { name, enabled -> downloadScheduler.setQueueEnabled(name, enabled) }
         )
         return
     }
@@ -298,6 +306,15 @@ fun BrowserScreen(
             onClearBrowsingData = { tabManager.clearAllBrowsingData() },
             onCheckUpdates = {
                 scope.launch { updateState = appUpdater.checkForUpdate() }
+            },
+            domainRules = remember(domainRulesVersion) { downloadEngine.domainRules },
+            onAddDomainRule = { rule ->
+                downloadEngine.addDomainRule(rule)
+                domainRulesVersion++
+            },
+            onRemoveDomainRule = { rule ->
+                downloadEngine.removeDomainRule(rule)
+                domainRulesVersion++
             }
         )
         updateState?.let { res ->

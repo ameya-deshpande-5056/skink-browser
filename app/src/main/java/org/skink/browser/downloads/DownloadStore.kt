@@ -13,6 +13,12 @@ data class SavedQueueState(
 )
 
 @Serializable
+data class SavedEngineSettings(
+    val domainRules: List<DomainRule> = emptyList(),
+    val alternateSpeedLimitBps: Long = 0L
+)
+
+@Serializable
 data class SavedSchedulerState(
     val pending: List<DownloadRequest> = emptyList(),
     val queues: List<SavedQueueState> = emptyList(),
@@ -27,6 +33,7 @@ class DownloadStore(context: Context) {
     private val dir = File(context.filesDir, "skink_state").apply { mkdirs() }
     private val recordsFile = File(dir, "downloads.json")
     private val schedulerFile = File(dir, "download_scheduler.json")
+    private val engineSettingsFile = File(dir, "engine_settings.json")
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -46,6 +53,14 @@ class DownloadStore(context: Context) {
     @Synchronized
     fun saveSchedulerState(state: SavedSchedulerState) {
         writeAtomic(schedulerFile, state)
+    }
+
+    @Synchronized
+    fun loadEngineSettings(): SavedEngineSettings = readOrDefault(engineSettingsFile, SavedEngineSettings())
+
+    @Synchronized
+    fun saveEngineSettings(settings: SavedEngineSettings) {
+        writeAtomic(engineSettingsFile, settings)
     }
 
     private inline fun <reified T> readOrDefault(file: File, default: T): T {

@@ -156,28 +156,41 @@
 ### DEF-25 — Compiler warnings cleanup (partially fixed, P3)
 - **Fix:** Removed three unnecessary safe-call warnings in `AppUpdater` and one in `TabManager`; switched `Icons.Rounded.Label` to the AutoMirrored variant. Remaining warnings: deprecated `BasicTextField` overloads (2), deprecated `PasswordVisualTransformation()` constructor (2), deprecated `TRIM_MEMORY_RUNNING_LOW` constant, and unused `runCatching` return warnings (4).
 
+### DEF-26 — DASH `SegmentBase` byte-range streams and DRM detection (P2, fixed)
+- **Evidence:** `SegmentBase` representations with `indexRange` downloaded only a single `BaseURL` file without reading the `sidx` index; any `ContentProtection` element marked a stream as DRM, including the generic `urn:mpeg:dash:mp4protection` descriptor.
+- **Fix:** `SidxParser` parses version 0 and 1 ISO BMFF `sidx` boxes into media byte-range segments. `DashManifestParser` extracts `SegmentBase` init/index ranges and `RepresentationIndex`. `DashDownloader` fetches the index range, builds segments, sends `Range` requests for the init segment and every media segment, and only refuses DRM when a marker for Widevine, PlayReady, FairPlay, SAMPLE-AES, or ClearKey is present.
+- **Tests:** `SidxAndDrmTest` (sidx ranges and durations, garbage input, SegmentBase extraction, generic protection accepted, Widevine refused).
+
+### DEF-27 — Torrent file picker, domain rules, alternate speed limit, queue manager, shortcuts editor, post-download action, screenshot block (P2/P3, fixed)
+- **Torrent files:** picking a `.torrent` file opens `TorrentFileSelectionDialog` with per-file checkboxes; `TorrentEngine.listTorrentFiles` validates paths and returns entries; `addTorrentFile` receives the selected index set.
+- **Domain rules:** `DomainRule` is `@Serializable`; `DownloadStore` saves `engine_settings.json` with domain rules and the alternate speed limit. Settings has a "Download rules" section with add/remove dialogs. The engine loads these values at startup.
+- **Alternate speed limit:** Downloads screen has a limit dialog (KiB/s, 0 = off). `DownloadEngine.setAlternateSpeedLimit` persists it.
+- **Queues:** Downloads screen has a queue manager dialog to set max active downloads per queue and enable/disable each queue; changes persist through `DownloadScheduler`.
+- **Start page shortcuts:** Settings lists shortcuts with Remove and Add dialog (title + URL).
+- **Post-download action:** Add-download advanced options accept an optional package name (`completionIntentPackage`). On completion the engine starts an `ACTION_VIEW` intent to that package with the file content URI and read grant.
+- **Screenshot block:** New setting "Block screenshots in private tabs" (`blockScreenshotsInPrivate`); `MainActivity` adds `FLAG_SECURE` while a private tab is active and the setting is on.
+- **Warnings:** Replaced deprecated `TRIM_MEMORY_RUNNING_LOW` use with a named level constant; removed one `runCatching` warning.
+
 ---
 
 ## Open Defects
 
 | ID | Area | Severity | Evidence | Standard | Proposed fix | Effort |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| O-03 | Downloads | P3 | `DashManifestParser` handles single-file `BaseURL` (which covers simple SegmentBase streams) but does not parse `SegmentBase` byte-range `sidx` indexes; all `ContentProtection` is refused as DRM (including ClearKey). | PARITY.md §4 | Parse `sidx` for ranged SegmentBase; optionally allow ClearKey. | M |
 | O-08 | Privacy | P3 (accepted) | `usesCleartextTraffic="true"` is required for plain-HTTP browsing and HTTP downloads; all app-origin calls (updater, DoH bootstrap) use HTTPS. GeckoView page loads do not use this flag. | OWASP MASVS-NETWORK | Keep as documented exception; app-origin endpoints remain HTTPS. | — |
 | O-10 | Performance | P2 | Cold start, 10-tab memory on 4 GB, Baseline Profile verification, and release split APK size are unmeasured. | Project requirement | Measure on the Android 9 4 GB device; verify baseline profile. | M |
 | O-11 | Accessibility | P2 | TalkBack focus order, 200 % font scale on a real device, switch access, and reduced motion were not device-tested. Robolectric screenshot tests exist for Downloads/Settings. | WCAG 2.2 | Device accessibility scan with TalkBack. | S |
 | O-12 | i18n | P3 | UI strings are still hard-coded English in Kotlin; `strings.xml` only has `app_name`. `supportsRtl` is true. | Localisation | Move strings to resources and add translations. | L |
 | O-13 | Device test | P2 | New build cannot be installed on the connected device (`INSTALL_FAILED_USER_RESTRICTED`). All fixes remain UNVERIFIED on device. | QA | Enable "Install via USB" on the device and run the checklist in `docs/STATUS.md`. | S |
-| O-14 | Build | P3 | Remaining Compose deprecations (`BasicTextField`, `PasswordVisualTransformation`), `TRIM_MEMORY_RUNNING_LOW`, and unused `runCatching` return warnings. | Code quality | Migrate to `TextFieldState`/`TextFieldLineLimits` and newer APIs. | S |
+| O-14 | Build | P3 | Two deprecated `BasicTextField` overloads and two deprecated `PasswordVisualTransformation` uses in `BrowserScreen`, plus four unused `runCatching`/`getOrNull` return warnings. Compose 1.13 deprecates the whole string/visual-transformation text API; migration to `TextFieldState` needs a device check. | Code quality | Migrate address and find bars to the `TextFieldState` API and test on device. | S |
 
-## Missing Features (still open; require decision or larger work)
+## Accepted / Not Done
 
-- Site grabber JS-rendered DOM mode: GeckoView 162 has no script-evaluation API on `GeckoSession` and no app-to-extension message channel. Static crawl + asset discovery work.
-- Torrent file selection/priority UI at add time (model exists; add flow selects all files).
-- Domain-rule editor UI, alternate speed-limit toggle UI, custom start-page shortcuts editor, per-queue management screen (concurrency/enable API exists; add dialog supports queue name and priority).
-- D2 post-download intent action UI and D3 native-messaging host beyond the built-in capture extension.
-- Localisation (`strings.xml` extraction) and translation.
-- Private-tab screenshot blocking (`FLAG_SECURE`) option.
+- **Site grabber JS-rendered DOM mode:** GeckoView 162 has no script-evaluation API on `GeckoSession` and no app-to-extension message channel. Static crawl and asset discovery work. This is a platform limit, not a code gap.
+- **Localisation (O-12):** UI strings remain English in Kotlin. Extracting them to `strings.xml` and translating is a separate, larger task; this cycle keeps English-only UI for the GitHub release.
+- **Device verification (O-10, O-11, O-13):** install on the connected phone still fails with `INSTALL_FAILED_USER_RESTRICTED` because "Install via USB" is off. Cold-start, memory, accessibility, and release-size checks wait for that.
+- **D3 native messaging:** the built-in capture extension covers the extension messaging use case; no separate native host app is planned.
+- **Torrent per-file priority:** the add dialog selects files; default priority is used for all selected files.
 
 ## Optional Ideas
 
@@ -189,10 +202,10 @@
 
 | Metric | Before | After |
 | :--- | :--- | :--- |
-| Unit tests | 32 passing | 50 passing (18 new) |
+| Unit tests | 32 passing | 54 passing (22 new) |
 | Lint | 0 errors | 0 errors |
 | Debug build | PASS | PASS |
 | Device install | not tested | BLOCKED (device restriction) |
 | Files added | — | `DownloadStore.kt`, `RetryPolicy.kt`, `DohResolver.kt`, `DashManifestParser.kt`, `DashDownloader.kt`, `SiteGrabber.kt` |
 | Files removed | — | 1 dead file (`DownloadsSheet.kt`) |
-| Fixed defects | — | 3 × P1, 22 × P2/P3 |
+| Fixed defects | — | 3 × P1, 24 × P2/P3 |

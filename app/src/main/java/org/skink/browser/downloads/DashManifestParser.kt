@@ -10,7 +10,9 @@ import kotlin.math.ceil
 data class DashSegment(
     val index: Int,
     val uri: String,
-    val durationSec: Double = 0.0
+    val durationSec: Double = 0.0,
+    val byteRangeStart: Long = -1L,
+    val byteRangeLength: Long = -1L
 )
 
 data class DashRepresentation(
@@ -20,7 +22,11 @@ data class DashRepresentation(
     val codecs: String = "",
     val initUrl: String = "",
     val segments: List<DashSegment> = emptyList(),
-    val singleFileUrl: String = ""
+    val singleFileUrl: String = "",
+    val initRange: String = "",
+    val indexRange: String = "",
+    val indexUrl: String = "",
+    val isSegmentBase: Boolean = false
 ) {
     val isVideo: Boolean get() = mimeType.startsWith("video/")
     val isAudio: Boolean get() = mimeType.startsWith("audio/")
@@ -54,11 +60,19 @@ object DashManifestParser {
         }.getOrElse { return DashManifest() }
         val root = doc.documentElement ?: return DashManifest()
 
-        val drmScheme = firstDescendant(root, "ContentProtection")?.getAttribute("schemeIdUri").orEmpty()
-        if (drmScheme.isNotBlank() || firstDescendant(root, "ContentProtection") != null) {
+        val drmMarkers = listOf(
+            "edef8ba9", "widevine", "9a04f079", "playready", "fairplay",
+            "skd://", "streamingkeydelivery", "sample-aes", "e2719d58", "clearkey"
+        )
+        val drmElement = allElements(root, "ContentProtection").firstOrNull { el ->
+            val haystack = (el.getAttribute("schemeIdUri") + " " + el.getAttribute("value") + " " + el.textContent).lowercase()
+            drmMarkers.any { haystack.contains(it) }
+        }
+        if (drmElement != null) {
+            val scheme = drmElement.getAttribute("schemeIdUri")
             return DashManifest(
                 hasUnsupportedDrm = true,
-                drmReason = "DRM-protected DASH stream is unsupported${if (drmScheme.isNotBlank()) " ($drmScheme)" else ""}"
+                drmReason = "DRM-protected DASH stream is unsupported${if (scheme.isNotBlank()) " ($scheme)" else ""}"
             )
         }
 
@@ -76,6 +90,7 @@ object DashManifestParser {
             val adaptType = adapt.getAttribute("contentType").trim()
             val templateEl = child(adapt, "SegmentTemplate")
             val listEl = child(adapt, "SegmentList")
+            val adaptBaseEl = child(adapt, "SegmentBase")
             val template = templateEl?.let { parseTemplate(it, periodDurationSec) }
 
             children(adapt, "Representation").forEach { rep ->
@@ -129,6 +144,22 @@ object DashManifestParser {
                     }
                 }
 
+                val segBaseEl = child(rep, "SegmentBase") ?: adaptBaseEl
+                var initRange = ""
+                var indexRange = ""
+                var indexUrl = ""
+                var isSegmentBase = false
+                if (templateEl == null && listEl == null && segBaseEl != null) {
+                    isSegmentBase = true
+                    initRange = (child(segBaseEl, "Initialization") ?: child(adapt, "Initialization"))
+                        ?.getAttribute("range").orEmpty()
+                    val repIndexEl = child(segBaseEl, "RepresentationIndex")
+                    indexRange = repIndexEl?.getAttribute("range")?.ifBlank { segBaseEl.getAttribute("indexRange") }
+                        ?: segBaseEl.getAttribute("indexRange")
+                    val indexSource = repIndexEl?.getAttribute("sourceURL").orEmpty()
+                    indexUrl = if (indexSource.isNotBlank()) resolve(indexSource, repBase) else repBase
+                }
+
                 val singleFile = when {
                     segments.isNotEmpty() -> ""
                     repBase != adaptBase || child(rep, "BaseURL") != null -> repBase
@@ -157,7 +188,11 @@ object DashManifestParser {
                             codecs = codecs,
                             initUrl = initUrl,
                             segments = segments,
-                            singleFileUrl = singleFile
+                            singleFileUrl = singleFile,
+                            initRange = initRange,
+                            indexRange = indexRange,
+                            indexUrl = indexUrl,
+                            isSegmentBase = isSegmentBase
                         )
                     )
                 }
@@ -284,12 +319,25 @@ object DashManifestParser {
         return out
     }
 
-    private fun firstDescendant(el: Element, name: String): Element? {
+    private fun firstDescendant(el: Element, name: String): Element? = allElements(el, name).firstOrNull()
+
+    private fun allElements(el: Element, name: String): List<Element> {
+        val out = mutableListOf<Element>()
         val nodes = el.getElementsByTagName("*")
         for (i in 0 until nodes.length) {
             val n = nodes.item(i)
-            if (n is Element && (n.localName == name || n.nodeName == name)) return n
+            if (n is Element && (n.localName == name || n.nodeName == name)) out.add(n)
         }
-        return null
+        return out
+    }
+
+    /** Parses a byte range attribute like "1000-2000" (inclusive). */
+    fun parseRange(range: String): Pair<Long, Long>? {
+        val parts = range.trim().split('-')
+        if (parts.size != 2) return null
+        val start = parts[0].toLongOrNull() ?: return null
+        val end = parts[1].toLongOrNull() ?: return null
+        if (start < 0 || end < start) return null
+        return start to end
     }
 }

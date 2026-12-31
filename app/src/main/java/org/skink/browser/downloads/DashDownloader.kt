@@ -39,8 +39,10 @@ class DashDownloader(private val http: OkHttpClient = OkHttpClient()) {
                 onProgress(bytesDone.addAndGet(n))
             }
 
-            val videoFile = video?.let { downloadRepresentation(it, File(stagingDir, "video"), headers, concurrency, ::progress) }
-            val audioFile = audio?.let { downloadRepresentation(it, File(stagingDir, "audio"), headers, concurrency, ::progress) }
+            val videoRep = video?.let { resolveSegmentBase(it, headers) }
+            val audioRep = audio?.let { resolveSegmentBase(it, headers) }
+            val videoFile = videoRep?.let { downloadRepresentation(it, File(stagingDir, "video"), headers, concurrency, ::progress) }
+            val audioFile = audioRep?.let { downloadRepresentation(it, File(stagingDir, "audio"), headers, concurrency, ::progress) }
             DashManifestParser.selectSubtitles(manifest).take(3).forEachIndexed { idx, rep ->
                 runCatching {
                     val subFile = downloadRepresentation(rep, File(stagingDir, "sub_$idx"), headers, concurrency, ::progress)
@@ -86,8 +88,14 @@ class DashDownloader(private val http: OkHttpClient = OkHttpClient()) {
             onProgress(out.length())
             return@coroutineScope out
         }
-        val initFile = if (rep.initUrl.isNotBlank()) {
-            File(dir, "init.bin").also { fetchToFile(rep.initUrl, headers, it) }
+        val initFile = if (rep.initUrl.isNotBlank() || rep.initRange.isNotBlank()) {
+            val initTarget = rep.initUrl.ifBlank { rep.singleFileUrl }
+            val range = if (rep.initRange.isNotBlank()) DashManifestParser.parseRange(rep.initRange) else null
+            File(dir, "init.bin").also { file ->
+                if (initTarget.isNotBlank()) {
+                    fetchToFile(initTarget, headers, file, range?.first, range?.second)
+                }
+            }
         } else null
         val sem = Semaphore(concurrency.coerceIn(1, 8))
         val segmentFiles = rep.segments.map { seg ->
@@ -95,7 +103,8 @@ class DashDownloader(private val http: OkHttpClient = OkHttpClient()) {
                 sem.withPermit {
                     val out = File(dir, "seg_%06d.bin".format(seg.index))
                     if (!out.exists() || out.length() == 0L) {
-                        fetchToFile(seg.uri, headers, out)
+                        val end = if (seg.byteRangeStart >= 0 && seg.byteRangeLength > 0) seg.byteRangeStart + seg.byteRangeLength - 1 else null
+                        fetchToFile(seg.uri, headers, out, seg.byteRangeStart.takeIf { it >= 0 }, end)
                         onProgress(out.length())
                     }
                     out
@@ -113,10 +122,36 @@ class DashDownloader(private val http: OkHttpClient = OkHttpClient()) {
         output
     }
 
-    private fun fetchToFile(url: String, headers: Map<String, String>, dest: File) {
+    private fun resolveSegmentBase(rep: DashRepresentation, headers: Map<String, String>): DashRepresentation {
+        if (!rep.isSegmentBase || rep.indexRange.isBlank()) return rep
+        val range = DashManifestParser.parseRange(rep.indexRange) ?: return rep
+        val indexTarget = rep.indexUrl.ifBlank { rep.singleFileUrl }
+        if (indexTarget.isBlank()) return rep
+        val indexBytes = fetchRange(indexTarget, range.first, range.second, headers)
+        val segments = SidxParser.parse(indexBytes, rep.singleFileUrl, range.first)
+        if (segments.isEmpty()) return rep
+        return rep.copy(segments = segments)
+    }
+
+    private fun fetchRange(url: String, start: Long, end: Long, headers: Map<String, String>): ByteArray {
         val req = Request.Builder().url(url).apply {
             BrowserCamouflage.buildOrderedHeaders(headers, BrowserCamouflage.Profile.AUTO)
                 .forEach { (k, v) -> header(k, v) }
+            header("Range", "bytes=$start-$end")
+        }.build()
+        return http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("HTTP ${resp.code} fetching $url")
+            resp.body.bytes()
+        }
+    }
+
+    private fun fetchToFile(url: String, headers: Map<String, String>, dest: File, rangeStart: Long? = null, rangeEnd: Long? = null) {
+        val req = Request.Builder().url(url).apply {
+            BrowserCamouflage.buildOrderedHeaders(headers, BrowserCamouflage.Profile.AUTO)
+                .forEach { (k, v) -> header(k, v) }
+            if (rangeStart != null && rangeEnd != null && rangeEnd >= rangeStart) {
+                header("Range", "bytes=$rangeStart-$rangeEnd")
+            }
         }.build()
         http.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) error("HTTP ${resp.code} fetching $url")

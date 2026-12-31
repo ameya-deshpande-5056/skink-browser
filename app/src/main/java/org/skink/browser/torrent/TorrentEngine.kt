@@ -105,6 +105,18 @@ class TorrentEngine(
         }
     }
 
+    fun listTorrentFiles(torrentFile: File): Result<List<TorrentFileEntry>> = runCatching {
+        val info = TorrentInfo(torrentFile)
+        val files = info.files()
+        require(TorrentPathValidator.isSafeEntryPath(info.name())) { "Unsafe torrent name: ${info.name()}" }
+        for (i in 0 until files.numFiles()) {
+            require(TorrentPathValidator.isSafeEntryPath(files.filePath(i))) { "Unsafe path in torrent: ${files.filePath(i)}" }
+        }
+        (0 until files.numFiles()).map { idx ->
+            TorrentFileEntry(idx, files.filePath(idx), files.fileSize(idx), selected = true)
+        }
+    }
+
     fun addTorrentFile(
         torrentFile: File,
         saveDir: File = defaultSaveDir,
