@@ -2,7 +2,7 @@
 
 **Last Updated:** 2026-12-31  
 **Current Phase:** Audit + remediation pass on branch `audit/fixes` (see `AUDIT.md`, `PROGRESS.md`)  
-**Last Passing Build:** `./gradlew --no-daemon testDebugUnitTest` (43 tests) & `lintDebug` (0 errors)
+**Last Passing Build:** `./gradlew --no-daemon testDebugUnitTest` (50 tests) & `lintDebug` (0 errors) & `assembleDebug`
 
 ## Done & Verified (Build / Unit Tests / Lint / Screenshots)
 - **Phase 0:** Verified versions, APIs, `PARITY.md`, `PHASE0_REPORT.md`, `libtorrent4j` & LGPL-2.1 `ffmpeg-ssl` sizing.
@@ -10,7 +10,7 @@
 - **Phase 2:** `ExtensionManager` (MV2/MV3, AMO/`.xpi`, prompts, actions, popups, options, compatibility doc) + Firefox/Chrome features (tabs, reader, translation, TTS, PDF/print, HTTPS-Only, DoH, GPC, biometric lock, Keystore vault, data portability, widget).
 - **Phase 3:** qtIDM-parity `DownloadEngine` (32 connections, `SegmentPlanner`, `FileNaming`, `BrowserCamouflage`, SSRF DNS pinning, `HlsDownloader` + `skink_remux.c` LGPL FFmpeg, `SwStreamSessionManager`, `DownloadScheduler`, isolated `MediaFire`/`GoogleDrive`/`GoFile` adapters) + `TorrentEngine` (`libtorrent4j:2.1.0-39`).
 - **Phase 4 & UI:** Low-memory Gradle config (`-Xmx1536m`), `SkinkTokens.kt`, `SkinkComponents.kt`, `DownloadsScreen.kt`, `SettingsScreen.kt`, `BrowserScreen.kt`, Robolectric light/dark/200% font-scale screenshot tests, `lintDebug` clean.
-- **Audit pass (this branch):** Fixed 3 P1 + 15 P2/P3 defects: download lifetime/foreground service, tab session state restore + lazy restore, HLS container target, Safe Browsing/tracking settings wiring, extension session delegates, address bar focus, biometric lock paths, toast/network-callback leaks, download speed/ETA, semantic naming, magnet tracking, updater permission/versionCode, reading-list/home-screen/custom-DoH UI, chip touch target; plus download/queue persistence with crash recovery, private-tab downloads hidden and never persisted, DASH (`.mpd`) download with FFmpeg remux, and static site grabber with "Save site offline". See `AUDIT.md`.
+- **Audit pass (this branch):** Fixed 3 P1 + 15 P2/P3 defects: download lifetime/foreground service, tab session state restore + lazy restore, HLS container target, Safe Browsing/tracking settings wiring, extension session delegates, address bar focus, biometric lock paths, toast/network-callback leaks, download speed/ETA, semantic naming, magnet tracking, updater permission/versionCode, reading-list/home-screen/custom-DoH UI, chip touch target; plus download/queue persistence with crash recovery, private-tab downloads hidden and never persisted, DASH (`.mpd`) download with FFmpeg remux, and static site grabber with "Save site offline". Follow-up closure pass added proxy/DoH/auth/retry/redirect/resume/quota download options, MediaStore move without duplication, external-scheme prompt and share/search intents, SAF data export/import and encrypted backup UI, DASH multi-period/subtitles, tab-group UI, advanced download fields, and warning cleanup. See `AUDIT.md` for remaining items (device tests, localisation, JS site grabber, torrent file picker).
 
 ## Assumed / Needs Manual Device Testing (No Emulator Used per User Request)
 - Device install of the audit branch build is blocked on the connected Android 16 device (`INSTALL_FAILED_USER_RESTRICTED`); enable "Install via USB" and install `app/build/outputs/apk/debug/app-debug.apk`.
@@ -20,6 +20,9 @@
   - DASH `.mpd` download with video+audio remux
   - Download list restore after force-stop, private-tab download isolation
   - Site grabber "Save site offline"
+  - External link prompt (`mailto:`/`tel:`), share text, web search intent
+  - Bookmark/password export-import and encrypted backup/restore
+  - Proxy, DoH, retry, and media move to system Downloads
   - Magnet add / pause / resume / remove
   - Extension tab create/close and 6 target extensions
   - Safe Browsing toggle and interstitials (`testsafebrowsing.appspot.com`)

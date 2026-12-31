@@ -14,7 +14,16 @@
    - **DEF-16 private downloads hidden:** separate public/private record flows; normal tabs hide private downloads; private tabs show only private; both records and queues exclude private items from disk; torrent list filtered by tab privacy.
    - **DEF-17 DASH downloads:** `DashManifestParser` + `DashDownloader` (video+audio, init, concurrent segments, FFmpeg remux, DRM refusal) wired into `DownloadEngine`.
    - **DEF-18 site grabber:** `SiteGrabber` static same-origin crawler (depth, cap, safe paths, links/assets) + \"Save site offline\" menu item. JS-rendered mode is not available (no GeckoView JS-eval API) and is flagged.
-7. Tests: 43 pass (`BrowserStorageTest` 2, `DownloadStoreTest` 3, `DashAndGrabberTest` 5, plus HLS target test and existing tests). `lintDebug` clean. `assembleDebug` passes (not yet rebuilt after batch 2 — run before device install).
+7. Tests: 43 pass (`BrowserStorageTest` 2, `DownloadStoreTest` 3, `DashAndGrabberTest` 5, plus HLS target test and existing tests). `lintDebug` clean. `assembleDebug` passes.
+8. Third remediation batch ("close what's still open"):
+   - **DEF-19 download options:** proxy (HTTP/SOCKS), DoH JSON resolver, Basic auth, opt-in insecure TLS, retries with exponential backoff + `Retry-After`, max redirects + cross-origin header stripping interceptor, per-host connection limit, dynamic segmentation toggle, segment resume + ETag/Last-Modified validation, open-ended resume for unknown length, session data quota.
+   - **DEF-20 MediaStore move:** completed files move to `MediaStore Downloads/` on Android 10+ (no duplicate copy), record stores content URI + display name, UI opens content URIs, delete via resolver.
+   - **DEF-21 external links/intents:** `onLoadRequest` intercepts non-web schemes with a fixed allowlist and confirm dialog; `magnet:` routed to torrents; manifest + activity handle `ACTION_SEND` text, `ACTION_WEB_SEARCH`, magnet view.
+   - **DEF-22 data portability UI:** SAF export/import for bookmarks HTML and passwords CSV, encrypted backup create/restore with passphrase; removed plaintext cache export; restore reloads in-memory state.
+   - **DEF-23 DASH:** multi-period merge, subtitle track selection + sidecar files.
+   - **DEF-24 UI:** tab group dialog in tabs sheet; add-download queue name, priority, overwrite policy, session limit fields.
+   - **DEF-25 warnings:** removed AppUpdater/TabManager safe-call warnings and deprecated Label icon; remaining deprecations listed in AUDIT O-14.
+   - Tests: 50 pass (`DownloadOptionsTest` 6 new, plus DASH multi-period test and existing). `lintDebug` clean. `assembleDebug` passes.
 
 ## Blocked
 - Device install of new debug build failed: `INSTALL_FAILED_USER_RESTRICTED: Install canceled by user` on 854dn7qgkbu4eiby (Android 16). Enable "Install via USB" / confirm on device, then install `app/build/outputs/apk/debug/app-debug.apk` and run the device checklist in `docs/STATUS.md`.

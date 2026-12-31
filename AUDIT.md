@@ -128,52 +128,71 @@
 - **Fix:** Added `SiteGrabber` with same-origin BFS crawl by depth, page cap, path-traversal-safe file mapping, link and asset discovery (`href`, `src`, `srcset`), progress callback, and a "Save site offline" menu entry in `BrowserScreen` that saves up to 30 pages to `Downloads/sites`. **JS-rendered DOM capture is not implemented** because GeckoView 162 exposes no script-evaluation API on `GeckoSession`, and there is no app-to-extension message channel; `jsRendered` reports this flag.
 - **Tests:** `DashAndGrabberTest.siteGrabber_extractsSameOriginLinksAndAssets`.
 
+### DEF-19 — Unused download request options were ignored (P2, fixed)
+- **Area:** Downloads / network behavior.
+- **Evidence:** `DownloadRequest.proxyUrl`, `dohUrl`, `username`/`password`, `insecureSkipSslVerification`, `maxRetries`, `retryBaseDelayMs`, `maximumRedirects`, `perHostConnectionLimit`, `dynamicSegmentation`, `resumeSegments`, `entityTag`, `lastModified`, and `sessionDataLimitBytes` were declared but not used.
+- **Fix:** `buildHttpClient` now applies HTTP/SOCKS proxy (`parseProxy`), DoH via JSON DNS API (`DohResolver`; Cloudflare/Google/Quad9), per-host dispatcher limit, network interceptor that enforces `maximumRedirects` and strips `Authorization`/`Cookie`/`Proxy-Authorization` on cross-origin redirects, and explicit opt-in trust-all TLS. Requests add Basic auth when set. `startTransfer` retries retriable failures with exponential backoff and honors `Retry-After` (also for 429/503). Segmented resumes rebuild `SegmentPlanner` from saved segments; unknown-length resumes use open-ended `Range`; ETag/Last-Modified mismatches reject resume. `dynamicSegmentation=false` disables splitting; `sessionDataLimitBytes` stops transfers over the limit. UI adds queue name, priority, overwrite policy, and session limit fields.
+- **Tests:** `DownloadOptionsTest` (retry/backoff/Retry-After, proxy, DoH JSON parsing, same-origin, planner split toggle, external scheme list).
+
+### DEF-20 — Completed downloads were duplicated in MediaStore and app storage (P2, fixed)
+- **Evidence:** `publishToMediaStoreIfNeeded` copied the file to `MediaStore Downloads/` and kept the app-private copy; record pointed at the private path.
+- **Fix:** On Android 10+, completion moves the file into MediaStore Downloads, deletes the private copy, stores the content URI plus `displayName` in the record; `removeRecord(deleteFile=true)` deletes through the content resolver; `DownloadsScreen` opens content URIs directly. API 26–28 keeps the app file.
+
+### DEF-21 — Non-web links and share/search intents were not routed (P2, fixed)
+- **Evidence:** `onLoadRequest` allowed every scheme; manifest only handled http/https; no `ACTION_SEND`/`ACTION_WEB_SEARCH`.
+- **Fix:** `TabManager` intercepts non-web schemes, allows a fixed list (`mailto`, `tel`, `sms`, `geo`, `market`, `intent`, chat apps, `magnet`), and prompts "Open external app?" before launching. `intent:` URIs are stripped of explicit component/selector. `magnet:` loads go to the torrent flow. Activity handles `ACTION_SEND` text, `ACTION_WEB_SEARCH`, and `ACTION_VIEW` magnet/external links; manifest declares these filters. Torrent downloads from links use the existing confirm policy.
+
+### DEF-22 — Data export/import UI missing; plaintext password CSV was left in cache (P2, fixed)
+- **Evidence:** The passwords sheet wrote `skink_passwords.csv` to `cacheDir` and never shared it; import and encrypted backup had no UI.
+- **Fix:** Removed cache-file export. Added Storage Access Framework pickers in the passwords/data sheet: export/import bookmarks HTML, export/import passwords CSV, create encrypted backup (passphrase) and restore encrypted backup. Restore reloads in-memory bookmarks/settings/vault via `TabManager.importAllStateJson`/`reloadStateFromStorage`. No plaintext secret stays in app cache.
+
+### DEF-23 — DASH multi-period and subtitle tracks (P2, fixed)
+- **Fix:** `DashManifestParser` merges representations across multiple `Period` elements, recognises text/subtitle adaptation sets, and `DashDownloader` saves up to 3 subtitle sidecar files (`<name>.<id>.vtt`/`.ttml`). `selectTracks` ignores text-only tracks when picking media.
+- **Tests:** `DashAndGrabberTest.dashParser_mergesMultiPeriodAndSelectsSubtitles`.
+
+### DEF-24 — Tab groups UI and advanced download options UI (P2, fixed)
+- **Fix:** Tabs sheet rows get a "Set group" action with a group-name dialog (save/remove); tab titles show the group label. Add-download advanced panel adds queue name, priority (-100..100), overwrite policy, and session data limit. Torrents and downloads remain filtered by private/public tab context.
+
+### DEF-25 — Compiler warnings cleanup (partially fixed, P3)
+- **Fix:** Removed three unnecessary safe-call warnings in `AppUpdater` and one in `TabManager`; switched `Icons.Rounded.Label` to the AutoMirrored variant. Remaining warnings: deprecated `BasicTextField` overloads (2), deprecated `PasswordVisualTransformation()` constructor (2), deprecated `TRIM_MEMORY_RUNNING_LOW` constant, and unused `runCatching` return warnings (4).
+
 ---
 
 ## Open Defects
 
 | ID | Area | Severity | Evidence | Standard | Proposed fix | Effort |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| O-01 | Downloads | P2 | `DownloadEngine.kt`: `proxyUrl`, `dohUrl`, `username`/`password`, `insecureSkipSslVerification`, `maxRetries`/`Retry-After`, `maximumRedirects`, `perHostConnectionLimit`, cross-origin header stripping, dynamic segmentation toggle, and resumed segment layout are declared in `DownloadRequest` but not used. Segmented pause/resume restarts from zero. | PARITY.md §1 | Implement each item in `runHttpTransfer` with a local HTTP test. | L |
-| O-03 | Downloads | P2 | DASH downloader covers SegmentTemplate, SegmentTimeline, SegmentList and single-file BaseURL, but not `SegmentBase` byte-range representations, multi-Period manifests, or subtitle tracks. | PARITY.md §4 | Extend parser for SegmentBase and multi-Period, map subtitle AdaptationSets. | M |
-| O-04 | Downloads | P2 | `publishToMediaStoreIfNeeded` copies completed files into `MediaStore Downloads/` but keeps the app-private copy too, duplicating storage and confusing "Open with". | Storage hygiene | Move (or expose via MediaStore URI only) and handle API 26–28 path. | S |
-| O-05 | Browser | P2 | `onLoadRequest` does not intercept non-web schemes (`intent:`, `mailto:`, `tel:`, custom app links), so links open as errors in GeckoView. No default-browser/custom-tab handling. | Intent handling | Route recognized external schemes via `Intent.ACTION_VIEW` after user confirmation. | M |
-| O-06 | Browser | P2 | `MainActivity` has no `ACTION_SEND`/`ACTION_WEB_SEARCH` handling; shared text cannot open in Skink. | Sharing | Add intent filters + handler. | S |
-| O-07 | Privacy | P2 | "Export bookmarks and passwords" writes a plaintext password CSV to `cacheDir` and never shares or deletes it; import UI does not exist. | OWASP MASVS-STORAGE | Share via `FileProvider` with a share sheet and delete on exit; add import pickers. | M |
-| O-08 | Privacy | P3 | `usesCleartextTraffic="true"` in the manifest; needed for plain-HTTP browsing/downloads, but app-origin calls (updater, DoH) are all HTTPS. | MASVS-NETWORK | Replace with a network security config limited to user-facing HTTP or document the exception. | S |
-| O-09 | Tabs | P3 | Private tab history and downloads are not isolated in the download list; downloads from private tabs are still persisted in the visible list. | Private browsing | Tag private download records and clear on private session end. | M |
-| O-10 | Performance | P2 | Cold start, 10-tab memory on 4 GB, Baseline Profile verification, and APK size of release splits are unmeasured. Debug APK is 735 MB (all ABIs + debug). | Project requirement | Measure on the Android 9 4 GB device; add baseline profile rules. | M |
-| O-11 | Accessibility | P2 | TalkBack focus order, 200 % font scale on real device, switch access, and reduced motion were not device-tested. Robolectric screenshots exist for Downloads/Settings. | WCAG 2.2 | Device accessibility scan with TalkBack. | S |
-| O-12 | i18n | P3 | All UI strings are hard-coded English in Kotlin; `strings.xml` only has `app_name`. `supportsRtl` is true. | Localisation | Move strings to resources. | L |
-| O-13 | Device test | P2 | New build could not be installed on the connected device (`INSTALL_FAILED_USER_RESTRICTED`). All fixes marked UNVERIFIED on device. | QA | Enable "Install via USB" on the device and re-run the device checklist. | S |
-| O-14 | Build | P3 | Two Compose `BasicTextField` deprecation warnings and three unnecessary safe-call warnings remain. | Code quality | Migrate to `TextFieldState`; clean warnings. | S |
+| O-03 | Downloads | P3 | `DashManifestParser` handles single-file `BaseURL` (which covers simple SegmentBase streams) but does not parse `SegmentBase` byte-range `sidx` indexes; all `ContentProtection` is refused as DRM (including ClearKey). | PARITY.md §4 | Parse `sidx` for ranged SegmentBase; optionally allow ClearKey. | M |
+| O-08 | Privacy | P3 (accepted) | `usesCleartextTraffic="true"` is required for plain-HTTP browsing and HTTP downloads; all app-origin calls (updater, DoH bootstrap) use HTTPS. GeckoView page loads do not use this flag. | OWASP MASVS-NETWORK | Keep as documented exception; app-origin endpoints remain HTTPS. | — |
+| O-10 | Performance | P2 | Cold start, 10-tab memory on 4 GB, Baseline Profile verification, and release split APK size are unmeasured. | Project requirement | Measure on the Android 9 4 GB device; verify baseline profile. | M |
+| O-11 | Accessibility | P2 | TalkBack focus order, 200 % font scale on a real device, switch access, and reduced motion were not device-tested. Robolectric screenshot tests exist for Downloads/Settings. | WCAG 2.2 | Device accessibility scan with TalkBack. | S |
+| O-12 | i18n | P3 | UI strings are still hard-coded English in Kotlin; `strings.xml` only has `app_name`. `supportsRtl` is true. | Localisation | Move strings to resources and add translations. | L |
+| O-13 | Device test | P2 | New build cannot be installed on the connected device (`INSTALL_FAILED_USER_RESTRICTED`). All fixes remain UNVERIFIED on device. | QA | Enable "Install via USB" on the device and run the checklist in `docs/STATUS.md`. | S |
+| O-14 | Build | P3 | Remaining Compose deprecations (`BasicTextField`, `PasswordVisualTransformation`), `TRIM_MEMORY_RUNNING_LOW`, and unused `runCatching` return warnings. | Code quality | Migrate to `TextFieldState`/`TextFieldLineLimits` and newer APIs. | S |
 
-## Missing Features (not defects; require decision or larger work)
+## Missing Features (still open; require decision or larger work)
 
-- Site grabber JS-rendered mode (static mode is implemented; GeckoView has no JS evaluation API for this path).
-- D2 post-download intent, D3 native messaging beyond capture, per-queue UI, domain-rule UI, speed-limit UI, session quota UI, schedule windows UI — engine scaffolding exists, UI absent.
-- Encrypted local backup/restore UI (crypto exists and is tested in `DataPortabilityTest`).
-- Bookmark HTML / password CSV import UI.
-- Tab groups UI (assignment model and label exist; no grouping action in tabs sheet).
-- Custom start-page shortcuts editor.
-- Address-bar suggestions provider privacy: queries go to DuckDuckGo when enabled (documented in Settings text).
-- Localisation (`strings.xml`).
-- Torrent file selection/priority UI (model exists, add flow selects all).
+- Site grabber JS-rendered DOM mode: GeckoView 162 has no script-evaluation API on `GeckoSession` and no app-to-extension message channel. Static crawl + asset discovery work.
+- Torrent file selection/priority UI at add time (model exists; add flow selects all files).
+- Domain-rule editor UI, alternate speed-limit toggle UI, custom start-page shortcuts editor, per-queue management screen (concurrency/enable API exists; add dialog supports queue name and priority).
+- D2 post-download intent action UI and D3 native-messaging host beyond the built-in capture extension.
+- Localisation (`strings.xml` extraction) and translation.
+- Private-tab screenshot blocking (`FLAG_SECURE`) option.
 
 ## Optional Ideas
 
 - Per-site settings editor (model exists, no editor UI).
-- Download checksum display action ("Calculate checksum").
-- Private-tab screenshot blocking (`FLAG_SECURE`) option for recents privacy.
-- Automated UI tests on real device via `connectedAndroidTest` (only one instrumentation test exists).
+- "Calculate checksum" action for completed downloads.
+- Automated UI tests on a real device via `connectedAndroidTest` (only one instrumentation test exists).
 
 ## Before / After Metrics
 
 | Metric | Before | After |
 | :--- | :--- | :--- |
-| Unit tests | 32 passing | 43 passing (11 new) |
+| Unit tests | 32 passing | 50 passing (18 new) |
 | Lint | 0 errors | 0 errors |
 | Debug build | PASS | PASS |
 | Device install | not tested | BLOCKED (device restriction) |
+| Files added | — | `DownloadStore.kt`, `RetryPolicy.kt`, `DohResolver.kt`, `DashManifestParser.kt`, `DashDownloader.kt`, `SiteGrabber.kt` |
 | Files removed | — | 1 dead file (`DownloadsSheet.kt`) |
-| Fixed defects | — | 3 × P1, 15 × P2/P3 |
+| Fixed defects | — | 3 × P1, 22 × P2/P3 |
