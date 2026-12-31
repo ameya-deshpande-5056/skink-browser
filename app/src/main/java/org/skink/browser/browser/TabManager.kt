@@ -101,7 +101,8 @@ data class BrowserUiState(
     val readerArticle: ReaderArticle? = null,
     val findMatchCount: Int = 0,
     val findCurrentIndex: Int = 0,
-    val toastMessage: String? = null
+    val toastMessage: String? = null,
+    val focusAddressBar: Boolean = false
 )
 
 class TabManager(
@@ -115,10 +116,11 @@ class TabManager(
     private val onExternalMagnet: ((String, Boolean) -> Unit),
     private val onRequestFileUpload: ((Array<String>?, Boolean, (Array<Uri>?) -> Unit) -> Unit),
     private val onRequestAndroidPermissions: ((Array<String>, (Boolean) -> Unit) -> Unit),
-    private val onRuntimeSettingsChanged: ((BrowserSettings) -> Unit)
+    private val onRuntimeSettingsChanged: ((BrowserSettings) -> Unit),
+    private val onSessionCreated: (GeckoSession) -> Unit = {}
 ) {
     private val sessions = mutableMapOf<String, GeckoSession>()
-    private val savedSessionStates = mutableMapOf<String, GeckoSession.SessionState>()
+    private val savedSessionStates = mutableMapOf<String, String>()
     private val http = OkHttpClient()
     private val json = Json { ignoreUnknownKeys = true }
     private var suggestionJob: Job? = null
@@ -206,36 +208,52 @@ class TabManager(
             newTab(url = "about:blank", isPrivate = false)
             return
         }
+        // Restore tabs lazily: only the active tab opens a GeckoSession at startup to save memory.
+        savedSessionStates.clear()
         filtered.forEach { st ->
-            createSessionTab(
-                id = st.id,
-                url = st.url,
-                title = st.title,
-                isPrivate = false,
-                desktopMode = st.desktopMode,
-                groupName = st.groupName,
-                sessionStateJson = st.sessionStateJson
+            if (!st.sessionStateJson.isNullOrBlank()) savedSessionStates[st.id] = st.sessionStateJson
+        }
+        _state.update { s ->
+            s.copy(
+                tabs = filtered.map { st ->
+                    TabUiState(
+                        id = st.id,
+                        url = st.url,
+                        title = st.title,
+                        isPrivate = false,
+                        desktopMode = st.desktopMode,
+                        groupName = st.groupName,
+                        isUnloaded = true,
+                        lastActiveAtMs = st.lastActiveAtMs
+                    )
+                },
+                activeTabId = saved.activeTabId?.takeIf { id -> filtered.any { it.id == id } } ?: filtered.first().id
             )
         }
-        val active = saved.activeTabId?.takeIf { sessions.containsKey(it) } ?: filtered.first().id
-        selectTab(active)
+        selectTab(_state.value.activeTabId!!)
     }
 
     fun getActiveSession(): GeckoSession? = _state.value.activeTabId?.let { sessions[it] }
 
-    fun newTab(url: String = "about:blank", isPrivate: Boolean = false, groupName: String? = null): String {
+    fun newTab(
+        url: String = "about:blank",
+        isPrivate: Boolean = false,
+        groupName: String? = null,
+        sessionStateJson: String? = null
+    ): String {
         val id = UUID.randomUUID().toString()
         createSessionTab(
             id = id,
             url = url,
             title = if (isPrivate) "Private Tab" else "New Tab",
             isPrivate = isPrivate,
-            groupName = groupName
+            groupName = groupName,
+            sessionStateJson = sessionStateJson
         )
-        selectTab(id)
-        if (url.isNotBlank() && url != "about:blank") {
+        if (sessionStateJson.isNullOrBlank() && url.isNotBlank() && url != "about:blank") {
             sessions[id]?.loadUri(url)
         }
+        selectTab(id)
         persistSession()
         return id
     }
@@ -284,9 +302,11 @@ class TabManager(
         val session = GeckoSession(settings)
         attachDelegates(id, session, isPrivate)
         session.open(runtime)
-        if (!sessionStateJson.isNullOrBlank()) {
-            GeckoSession.SessionState.fromString(sessionStateJson)?.let { session.restoreState(it) }
-        } else if (url.isNotBlank() && url != "about:blank") {
+        onSessionCreated(session)
+        val restored = if (!sessionStateJson.isNullOrBlank()) {
+            GeckoSession.SessionState.fromString(sessionStateJson)?.also { session.restoreState(it) }
+        } else null
+        if (restored == null && url.isNotBlank() && url != "about:blank") {
             session.loadUri(url)
         }
         sessions[id] = session
@@ -305,6 +325,17 @@ class TabManager(
     }
 
     private fun attachDelegates(tabId: String, session: GeckoSession, isPrivate: Boolean) {
+        session.historyDelegate = object : GeckoSession.HistoryDelegate {
+            override fun onHistoryStateChange(
+                session: GeckoSession,
+                history: GeckoSession.HistoryDelegate.HistoryList
+            ) {
+                val serialized = (history as? GeckoSession.SessionState)?.toString() ?: return
+                if (isPrivate) return
+                savedSessionStates[tabId] = serialized
+            }
+        }
+
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLoadRequest(
                 session: GeckoSession,
@@ -503,7 +534,7 @@ class TabManager(
                 isPrivate = tab.isPrivate,
                 desktopMode = tab.desktopMode,
                 groupName = tab.groupName,
-                sessionStateJson = savedSessionStates[tab.id]?.toString()
+                sessionStateJson = savedSessionStates[tab.id]
             )
             updateTab(id) { it.copy(isUnloaded = false, lastActiveAtMs = System.currentTimeMillis()) }
         } else {
@@ -530,6 +561,7 @@ class TabManager(
 
     fun closeTab(id: String) {
         val closing = _state.value.tabs.firstOrNull { it.id == id }
+        val cachedState = savedSessionStates.remove(id)
         sessions.remove(id)?.close()
         _state.update { s ->
             val remaining = s.tabs.filterNot { it.id == id }
@@ -541,7 +573,8 @@ class TabManager(
                         url = closing.url,
                         title = closing.title,
                         desktopMode = closing.desktopMode,
-                        groupName = closing.groupName
+                        groupName = closing.groupName,
+                        sessionStateJson = cachedState
                     )
                 ) + s.recentlyClosed).take(20)
             } else s.recentlyClosed
@@ -555,10 +588,24 @@ class TabManager(
         }
     }
 
+    fun closeSession(session: GeckoSession) {
+        val id = sessions.entries.firstOrNull { it.value === session }?.key ?: return
+        closeTab(id)
+    }
+
+    fun bindAllSessions(block: (GeckoSession) -> Unit) {
+        sessions.values.forEach(block)
+    }
+
     fun reopenLastClosedTab() {
         val last = _state.value.recentlyClosed.firstOrNull() ?: return
         _state.update { it.copy(recentlyClosed = it.recentlyClosed.drop(1)) }
-        newTab(url = last.url, isPrivate = false, groupName = last.groupName)
+        newTab(
+            url = last.url,
+            isPrivate = false,
+            groupName = last.groupName,
+            sessionStateJson = last.sessionStateJson
+        )
     }
 
     fun unloadInactiveTabs() {
@@ -566,9 +613,18 @@ class TabManager(
         _state.value.tabs
             .filter { it.id != activeId && !it.isUnloaded && !it.isPrivate }
             .forEach { tab ->
+                sessions[tab.id]?.flushSessionState()
                 sessions.remove(tab.id)?.close()
                 updateTab(tab.id) { it.copy(isUnloaded = true) }
             }
+    }
+
+    fun requestAddressBarFocus() {
+        _state.update { it.copy(focusAddressBar = true) }
+    }
+
+    fun clearAddressBarFocus() {
+        _state.update { it.copy(focusAddressBar = false) }
     }
 
     fun unlockPrivateTabs() {
@@ -737,6 +793,16 @@ class TabManager(
         showToast("Browsing data cleared")
     }
 
+    fun removeFromReadingList(url: String) {
+        _state.update { s ->
+            val removed = s.readingList.firstOrNull { it.url == url }
+            removed?.offlineFileName?.let { name -> File(storage.offlineDir, name).delete() }
+            val updated = s.readingList.filterNot { it.url == url }
+            storage.saveReadingList(updated)
+            s.copy(readingList = updated)
+        }
+    }
+
     fun toggleBookmarkCurrent() {
         val tab = _state.value.tabs.firstOrNull { it.id == _state.value.activeTabId } ?: return
         if (tab.url == "about:blank") return
@@ -849,7 +915,8 @@ class TabManager(
                     isPrivate = false,
                     desktopMode = tab.desktopMode,
                     groupName = tab.groupName,
-                    lastActiveAtMs = tab.lastActiveAtMs
+                    lastActiveAtMs = tab.lastActiveAtMs,
+                    sessionStateJson = savedSessionStates[tab.id]
                 )
             }
         storage.saveSession(SavedSession(savedTabs, _state.value.activeTabId, _state.value.recentlyClosed))

@@ -19,11 +19,14 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricPrompt
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
 import org.skink.browser.browser.TabManager
 import org.skink.browser.data.BrowserStorage
 import org.skink.browser.downloads.DownloadEngine
@@ -55,6 +58,8 @@ class MainActivity : FragmentActivity() {
     private var pendingPermCallback: ((Boolean) -> Unit)? = null
     private var pendingXpiCallback: ((Uri?) -> Unit)? = null
     private var pendingTorrentCallback: ((Uri?) -> Unit)? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var downloadServiceRunning = false
 
     private val singleFileLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         pendingFileCallback?.invoke(uri?.let { arrayOf(it) })
@@ -100,38 +105,58 @@ class MainActivity : FragmentActivity() {
         appUpdater = AppUpdater(applicationContext)
 
         val dlDir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: File(filesDir, "Downloads")
-        downloadEngine = DownloadEngine(dlDir, lifecycleScope, applicationContext) { msg ->
-            runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() }
+        val appScope = app.applicationScope
+        downloadEngine = DownloadEngine(dlDir, appScope, applicationContext) { msg ->
+            runOnUiThread { Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show() }
         }
         downloadScheduler = DownloadScheduler(downloadEngine)
-        torrentEngine = TorrentEngine(dlDir, lifecycleScope)
+        torrentEngine = TorrentEngine(dlDir, appScope)
 
         val cm = getSystemService(ConnectivityManager::class.java)
-        cm?.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+        val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                 val metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
                 downloadScheduler.updateNetworkMetered(metered)
                 torrentEngine.updateNetworkMetered(metered)
             }
-        })
+        }
+        networkCallback = callback
+        cm?.registerDefaultNetworkCallback(callback)
 
-        lateinit var extMgr: ExtensionManager
+        // Keep the foreground service notification in sync with real active work.
+        lifecycleScope.launch {
+            combine(downloadEngine.records, torrentEngine.torrents) { records, torrents ->
+                val activeDownloads = records.count { it.status.isActive }
+                val activeTorrents = torrents.count { it.status.isActive }
+                activeDownloads + activeTorrents
+            }.collect { activeCount ->
+                if (activeCount > 0 && !downloadServiceRunning) {
+                    downloadServiceRunning = true
+                    val svc = Intent(this@MainActivity, DownloadService::class.java).apply {
+                        putExtra(DownloadService.EXTRA_ACTIVE_COUNT, activeCount)
+                        putExtra(DownloadService.EXTRA_SUMMARY, "$activeCount active download(s)")
+                    }
+                    runCatching { ContextCompat.startForegroundService(this@MainActivity, svc) }
+                        .onFailure { downloadServiceRunning = false }
+                } else if (activeCount == 0 && downloadServiceRunning) {
+                    downloadServiceRunning = false
+                    stopService(Intent(this@MainActivity, DownloadService::class.java))
+                }
+            }
+        }
+
+        var extMgr: ExtensionManager? = null
         tabManager = TabManager(
             appContext = applicationContext,
             runtime = runtime,
             storage = storage,
             vault = vault,
             scope = lifecycleScope,
-            onInstallXpiUrl = { uri -> extMgr.installFromUri(uri) },
+            onInstallXpiUrl = { uri -> extMgr?.installFromUri(uri) },
             onExternalDownload = { req ->
                 downloadScheduler.schedule(req)
-                val svc = Intent(this, DownloadService::class.java).apply {
-                    putExtra(DownloadService.EXTRA_ACTIVE_COUNT, 1)
-                    putExtra(DownloadService.EXTRA_SUMMARY, "Downloading ${req.pageTitle.ifBlank { req.url }}")
-                }
-                ContextCompat.startForegroundService(this, svc)
                 runOnUiThread {
-                    Toast.makeText(this, "Download started", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@MainActivity, "Download started", Toast.LENGTH_SHORT).show()
                 }
             },
             onExternalMagnet = { magnet, isPrivate ->
@@ -139,7 +164,7 @@ class MainActivity : FragmentActivity() {
                     torrentEngine.addMagnet(magnet, isPrivateTab = false)
                 } else {
                     runOnUiThread {
-                        Toast.makeText(this, "Open Downloads to confirm magnet link", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this@MainActivity, "Open Downloads to confirm magnet link", Toast.LENGTH_LONG).show()
                     }
                 }
             },
@@ -157,21 +182,25 @@ class MainActivity : FragmentActivity() {
                     permLauncher.launch(missing.toTypedArray())
                 }
             },
-            onRuntimeSettingsChanged = { settings -> app.applyRuntimeSettings(settings) }
+            onRuntimeSettingsChanged = { settings -> app.applyRuntimeSettings(settings) },
+            onSessionCreated = { session ->
+                extMgr?.bindSessionDelegates(session)
+            }
         )
 
-        extMgr = ExtensionManager(
+        val mgr = ExtensionManager(
             runtime = runtime,
             onOpenTab = { url ->
-                val id = tabManager.newTab(url = url)
+                tabManager.newTab(url = url)
                 tabManager.getActiveSession()!!
             },
             onCloseTab = { session ->
-                val match = tabManager.state.value.tabs.firstOrNull { it.id == tabManager.state.value.activeTabId }
-                if (match != null) tabManager.closeTab(match.id)
+                tabManager.closeSession(session)
             }
         )
-        extensionManager = extMgr
+        extMgr = mgr
+        extensionManager = mgr
+        tabManager.bindAllSessions { mgr.bindSessionDelegates(it) }
 
         handleIncomingIntent(intent)
 
@@ -193,9 +222,11 @@ class MainActivity : FragmentActivity() {
             val isSpeaking by readAloud.isSpeaking.collectAsState()
             val activeTab = uiState.tabs.firstOrNull { it.id == uiState.activeTabId }
 
-            uiState.toastMessage?.let { msg ->
-                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-                tabManager.clearToast()
+            LaunchedEffect(uiState.toastMessage) {
+                uiState.toastMessage?.let { msg ->
+                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                    tabManager.clearToast()
+                }
             }
 
             SkinkTheme(
@@ -283,6 +314,10 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onDestroy() {
+        networkCallback?.let { cb ->
+            runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }
+        }
+        networkCallback = null
         readAloud.stop()
         if (isFinishing && tabManager.state.value.settings.clearDataOnExit) {
             tabManager.clearAllBrowsingData()
@@ -319,13 +354,19 @@ class MainActivity : FragmentActivity() {
     private fun handleIncomingIntent(intent: Intent?) {
         when (intent?.action) {
             Intent.ACTION_VIEW -> {
-                val uri = intent.dataString ?: return
-                if (uri.startsWith("http://") || uri.startsWith("https://")) {
-                    tabManager.newTab(url = uri, isPrivate = false)
+                val uri = intent.data ?: return
+                val scheme = uri.scheme?.lowercase()
+                if ((scheme == "http" || scheme == "https") && !uri.toString().isNullOrBlank()) {
+                    tabManager.newTab(url = uri.toString(), isPrivate = false)
                 }
             }
             SkinkWidgetProvider.ACTION_FOCUS_SEARCH -> {
-                tabManager.newTab(url = "about:blank", isPrivate = false)
+                if (tabManager.state.value.tabs.none { it.id == tabManager.state.value.activeTabId } ||
+                    tabManager.state.value.activeTabId == null
+                ) {
+                    tabManager.newTab(url = "about:blank", isPrivate = false)
+                }
+                tabManager.requestAddressBarFocus()
             }
         }
     }
