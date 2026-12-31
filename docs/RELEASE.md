@@ -18,6 +18,6 @@ Skink is distributed **only via GitHub Releases** ([build.yml](../.github/workfl
 - Weekly cron (`17 6 * * 1`) in [build.yml](../.github/workflows/build.yml) checks `maven.mozilla.org` for new `geckoview` releases, bumps `gradle/libs.versions.toml`, runs `testDebugUnitTest`, `lintDebug`, and single-ABI `assembleRelease`, and publishes only if all pass. On failure, it opens a GitHub Issue.
 - In-app `AppUpdater` checks GitHub Releases, verifies SHA-256 + signing certificate, installs via `PackageInstaller`, and warns if the build is >60 days old.
 
-## 4. Google Registrations (Manual User Steps)
-1. **Limited Distribution Developer Account (Free):** Register `org.skink.browser` + release SHA-256 in Google's Android Developer Console (up to 50 devices).
-2. **Passkeys Privileged Browser Allowlist:** Submit `org.skink.browser` + release SHA-256 to Google's Credential Manager privileged browser allowlist.
+## 4. Google Registrations & Sideloading Notes
+- **Distribution:** GitHub Releases only. **No Google Play or Limited Distribution Developer Console account is needed** (if a future Android device enforces Developer Verification for direct APK sideloading, install via `adb install` or Android's unverified-app Developer Options flow).
+- **Passkeys Privileged Browser Allowlist (Optional):** Passkeys remain marked **not working** unless `org.skink.browser` + release SHA-256 are submitted to Google's Credential Manager privileged browser allowlist.

@@ -40,7 +40,7 @@ APKs are output to `app/build/outputs/apk/release/`:
 See [KEYSTORE_AND_PASSKEYS.md](file:///home/ameya/skink-browser/docs/KEYSTORE_AND_PASSKEYS.md) for:
 1. Backing up `/home/ameya/.skink-keys/skink-release.jks` (certificate SHA-256: `FF:9F:98:54:93:6A:D0:54:00:C9:CA:0C:72:9D:79:CB:AD:85:1D:95:E5:5B:89:7F:C8:BC:3E:8B:A9:72:52:48`).
 2. Setting the 4 GitHub Actions secrets (`SKINK_KEYSTORE_BASE64`, `SKINK_KEYSTORE_PASSWORD`, `SKINK_KEY_ALIAS`, `SKINK_KEY_PASSWORD`) so weekly automated GeckoView bumps build, test, and publish signed releases automatically.
-3. Registering `org.skink.browser` in Google's free **Limited Distribution Developer Account** (up to 50 devices) and applying for Google's privileged browser allowlist for passkeys.
+3. *(Optional, for passkeys only)* Applying for Google's privileged browser allowlist for `org.skink.browser` (no Google Play or Limited Distribution Developer Console account is needed for GitHub Releases distribution).
 
 ---
 

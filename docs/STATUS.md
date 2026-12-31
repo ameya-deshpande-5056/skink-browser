@@ -21,8 +21,8 @@
 
 ## Blockers / External Actions Needed by User
 - **Passkeys:** Not working until Google approves `org.skink.browser` in the Credential Manager privileged browser allowlist.
-- **Sideloading:** Register `org.skink.browser` + release SHA-256 in Google's free Limited Distribution Developer Console.
 - **CI Secrets:** Add `SKINK_KEYSTORE_BASE64`, `SKINK_KEYSTORE_PASSWORD`, `SKINK_KEY_ALIAS`, `SKINK_KEY_PASSWORD` in GitHub repo settings.
+- *(Note: No Google Play / Limited Distribution Developer Console registration is needed; Skink distributes exclusively via GitHub Releases.)*
 
 ## Next Concrete Step
 - Commit and push all working files, then verify on physical Android 9 and latest Android devices.
