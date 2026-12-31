@@ -40,7 +40,12 @@
 
 10. JS-rendered site grabber (workaround): added a `browser_action` to the built-in `skink-capture` WebExtension and an app trigger through `WebExtension.Action.click()`. The background script asks the content script to serialize the active page DOM (`outerHTML`, title, URL, rendered asset URLs) and sends it to the app through native messaging (`type=grabPage`). `TabManager.requestRenderedPage` manages a 9-second timeout; `SiteGrabber.grab` accepts rendered HTML and prefetched assets for the start page, then crawls linked pages statically. Tests: 56 pass (`RenderedSiteGrabberTest` 2 new). `lintDebug` clean; `assembleDebug` passes; JS syntax and manifest JSON checked. Device test not possible (install blocked).
 
+11. Rendered site grabber follow-up:
+   - **Chunked transfer:** background script splits rendered HTML into 200,000-character chunks (not splitting UTF-16 surrogate pairs) and sends `grabPageStart`, `grabPageChunk`, `grabPageEnd` native messages sequentially. `GrabChunkAssembler` reassembles out-of-order chunks and checks total length.
+   - **Rendered linked pages:** `SiteGrabber.grab` accepts a suspend `renderedPageProvider`. For linked pages, `TabManager.loadAndCaptureRenderedPage` loads the URL in the active tab, waits for `onPageStop` via `loadActiveTabAndWait`, settles 350 ms, and captures the rendered DOM. History recording is paused during these loads. After the crawl, the original page is loaded again in the tab. Non-HTML links skip the active-tab load.
+   - **Tests:** 61 pass (`GrabChunkAssemblerTest` 3 new; rendered-provider and non-HTML tests extended). `lintDebug` clean; `assembleDebug` passes.
+
 ## Next steps
 - Rebuild the debug APK and install on the phone when "Install via USB" is enabled.
 - Verify on device: session restore after force-stop, HLS + DASH downloads (including `SegmentBase`), site grabber, magnet add/pause/resume, torrent file picker, download list after restart, private-tab download isolation, external link prompt, share/search intents, encrypted backup/restore, tab groups, domain rules, queue manager, screenshot block, extension tab delegates, biometric lock, Safe Browsing toggle.
-- Accepted limits in `AUDIT.md`: device measurements blocked by phone setting, English-only UI, linked pages in a site grab are static, two Compose text API deprecation warnings, D3 native messaging not planned.
+- Accepted limits in `AUDIT.md`: device measurements blocked by phone setting, English-only UI, two Compose text API deprecation warnings, D3 native messaging not planned. Site grabs visibly navigate the active tab through linked pages and restore the start page.

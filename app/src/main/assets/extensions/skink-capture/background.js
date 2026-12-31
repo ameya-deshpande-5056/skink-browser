@@ -36,25 +36,67 @@ browser.webRequest.onHeadersReceived.addListener(
   ["blocking", "responseHeaders"]
 );
 
+const GRAB_CHUNK_CHARS = 200000;
+
+function sendGrabFailure(url, error) {
+  browser.runtime.sendNativeMessage("skink_capture", {
+    type: "grabPage",
+    ok: false,
+    url: url || "",
+    error: String(error || "Page grab failed")
+  });
+}
+
+async function sendGrabPayload(payload, fallbackUrl) {
+  if (!payload || payload.type !== "grabPage" || !payload.ok || !payload.html) {
+    sendGrabFailure((payload && payload.url) || fallbackUrl, (payload && payload.error) || "Empty page response");
+    return;
+  }
+  const html = payload.html;
+  const grabId = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
+  try {
+    await browser.runtime.sendNativeMessage("skink_capture", {
+      type: "grabPageStart",
+      grabId: grabId,
+      url: payload.url || fallbackUrl || "",
+      title: payload.title || "",
+      length: html.length,
+      assets: payload.assets || []
+    });
+    let seq = 0;
+    let start = 0;
+    while (start < html.length) {
+      let end = Math.min(start + GRAB_CHUNK_CHARS, html.length);
+      if (end < html.length) {
+        const code = html.charCodeAt(end - 1);
+        if (code >= 0xd800 && code <= 0xdbff) end += 1;
+      }
+      await browser.runtime.sendNativeMessage("skink_capture", {
+        type: "grabPageChunk",
+        grabId: grabId,
+        seq: seq,
+        chunk: html.slice(start, end)
+      });
+      seq += 1;
+      start = end;
+    }
+    await browser.runtime.sendNativeMessage("skink_capture", {
+      type: "grabPageEnd",
+      grabId: grabId,
+      total: seq
+    });
+  } catch (err) {
+    sendGrabFailure(payload.url || fallbackUrl, err);
+  }
+}
+
 if (browser.browserAction && browser.browserAction.onClicked) {
   browser.browserAction.onClicked.addListener((tab) => {
     if (!tab || tab.id == null) return;
     browser.tabs
       .sendMessage(tab.id, { type: "grabRenderedPage" })
-      .then((response) => {
-        browser.runtime.sendNativeMessage(
-          "skink_capture",
-          response || { type: "grabPage", ok: false, url: tab.url || "", error: "Empty page response" }
-        );
-      })
-      .catch((err) => {
-        browser.runtime.sendNativeMessage("skink_capture", {
-          type: "grabPage",
-          ok: false,
-          url: tab.url || "",
-          error: String(err)
-        });
-      });
+      .then((response) => sendGrabPayload(response, tab.url || ""))
+      .catch((err) => sendGrabFailure(tab.url || "", err));
   });
 }
 

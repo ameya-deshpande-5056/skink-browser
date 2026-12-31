@@ -18,7 +18,8 @@ data class SiteGrabberOptions(
 data class SiteGrabResult(
     val savedPages: List<File>,
     val discoveredAssets: List<String>,
-    val jsRenderedUnavailable: Boolean = false
+    val jsRenderedUnavailable: Boolean = false,
+    val renderedPages: Int = 0
 )
 
 /**
@@ -35,7 +36,8 @@ class SiteGrabber(
         options: SiteGrabberOptions = SiteGrabberOptions(),
         onProgress: (done: Int, queued: Int) -> Unit = { _, _ -> },
         renderedHtml: String? = null,
-        prefetchedAssets: List<String> = emptyList()
+        prefetchedAssets: List<String> = emptyList(),
+        renderedPageProvider: (suspend (String) -> String?)? = null
     ): Result<SiteGrabResult> = withContext(Dispatchers.IO) {
         runCatching {
             val origin = URI(startUrl)
@@ -48,6 +50,7 @@ class SiteGrabber(
             val visited = mutableSetOf<String>()
             val saved = mutableListOf<File>()
             val assets = linkedSetOf<String>()
+            var renderedPages = 0
             if (options.saveAssets) {
                 prefetchedAssets.filter { it.startsWith("http://") || it.startsWith("https://") }.forEach { assets.add(it) }
             }
@@ -61,8 +64,16 @@ class SiteGrabber(
                 if (!visited.add(key)) continue
                 if (!isSameOrigin(origin, item.url)) continue
 
-                val fetched = if (key == startKey && renderedHtml != null) {
-                    renderedHtml.takeIf { it.isNotBlank() }
+                val rendered = when {
+                    key == startKey && renderedHtml != null -> renderedHtml.takeIf { it.isNotBlank() }
+                    key != startKey && renderedPageProvider != null && !looksNonHtml(item.url) -> {
+                        runCatching { renderedPageProvider.invoke(item.url) }.getOrNull()?.takeIf { it.isNotBlank() }
+                    }
+                    else -> null
+                }
+                val fetched = if (rendered != null) {
+                    renderedPages += 1
+                    rendered
                 } else {
                     val request = Request.Builder().url(item.url).build()
                     runCatching {
@@ -106,7 +117,8 @@ class SiteGrabber(
             SiteGrabResult(
                 savedPages = saved,
                 discoveredAssets = assets.toList(),
-                jsRenderedUnavailable = options.jsRendered && renderedHtml == null
+                jsRenderedUnavailable = options.jsRendered && renderedPages == 0,
+                renderedPages = renderedPages
             )
         }
     }
@@ -157,6 +169,13 @@ class SiteGrabber(
         }.getOrDefault(false)
 
         private fun defaultPort(scheme: String) = if (scheme == "https") 443 else 80
+
+        private val nonHtmlExt = Regex(
+            """\.(zip|7z|rar|tar|gz|xz|zst|bz2|iso|pdf|apk|epub|mp4|mkv|webm|m4a|mp3|flac|png|jpe?g|gif|webp|svg|ico|css|js|json|xml)(\?.*)?$""",
+            RegexOption.IGNORE_CASE
+        )
+
+        fun looksNonHtml(url: String): Boolean = runCatching { URI(url).path.orEmpty() }.getOrDefault(url).let { nonHtmlExt.containsMatchIn(it) }
 
         fun extractLinks(html: String, baseUrl: String): List<String> {
             val base = runCatching { URI(baseUrl) }.getOrNull() ?: return emptyList()

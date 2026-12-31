@@ -8,10 +8,13 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -55,6 +58,7 @@ import org.skink.browser.features.SavedCredential
 import java.io.File
 import java.net.URLEncoder
 import java.util.UUID
+import kotlin.coroutines.resume
 
 data class RenderedPageSnapshot(
     val url: String,
@@ -156,6 +160,9 @@ class TabManager(
     @Volatile private var captureAction: WebExtension.Action? = null
     private var pendingRenderedGrab: ((Result<RenderedPageSnapshot>) -> Unit)? = null
     private var pendingGrabToken: Any? = null
+    private val grabAssembler = GrabChunkAssembler()
+    private val pageLoadWaiters = mutableMapOf<String, MutableList<CompletableDeferred<Boolean>>>()
+    @Volatile private var suppressHistoryRecording = false
 
     private fun installBuiltInCaptureExtension() {
         runtime.webExtensionController
@@ -178,9 +185,23 @@ class TabManager(
                         sender: WebExtension.MessageSender
                     ): GeckoResult<Any>? {
                         val obj = message as? org.json.JSONObject ?: return null
-                        if (obj.optString("type") == "grabPage") {
-                            handleGrabPageMessage(obj)
-                            return null
+                        when (obj.optString("type")) {
+                            "grabPageStart" -> {
+                                handleGrabStart(obj)
+                                return null
+                            }
+                            "grabPageChunk" -> {
+                                handleGrabChunk(obj)
+                                return null
+                            }
+                            "grabPageEnd" -> {
+                                handleGrabEnd(obj)
+                                return null
+                            }
+                            "grabPage" -> {
+                                handleGrabPageMessage(obj)
+                                return null
+                            }
                         }
                         val url = obj.optString("url")
                         if (url.isBlank()) return null
@@ -262,10 +283,47 @@ class TabManager(
 
     fun getActiveSession(): GeckoSession? = _state.value.activeTabId?.let { sessions[it] }
 
+    private fun parseAssets(obj: org.json.JSONObject): List<String> {
+        val assets = mutableListOf<String>()
+        obj.optJSONArray("assets")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val a = arr.optString(i)
+                if (a.isNotBlank()) assets.add(a)
+            }
+        }
+        return assets
+    }
+
+    private fun handleGrabStart(obj: org.json.JSONObject) {
+        if (pendingRenderedGrab == null) return
+        grabAssembler.start(
+            url = obj.optString("url"),
+            title = obj.optString("title"),
+            expectedLength = obj.optInt("length", -1),
+            assets = parseAssets(obj)
+        )
+    }
+
+    private fun handleGrabChunk(obj: org.json.JSONObject) {
+        if (pendingRenderedGrab == null) return
+        grabAssembler.chunk(obj.optInt("seq", -1), obj.optString("chunk"))
+    }
+
+    private fun handleGrabEnd(obj: org.json.JSONObject) {
+        val callback = pendingRenderedGrab ?: run {
+            grabAssembler.reset()
+            return
+        }
+        pendingRenderedGrab = null
+        pendingGrabToken = null
+        callback(grabAssembler.finish(obj.optInt("total", -1)))
+    }
+
     private fun handleGrabPageMessage(obj: org.json.JSONObject) {
         val callback = pendingRenderedGrab
         pendingRenderedGrab = null
         pendingGrabToken = null
+        grabAssembler.reset()
         if (callback == null) return
         val html = obj.optString("html")
         val ok = obj.optBoolean("ok", true)
@@ -274,20 +332,13 @@ class TabManager(
             callback(Result.failure(IllegalStateException(error)))
             return
         }
-        val assets = mutableListOf<String>()
-        obj.optJSONArray("assets")?.let { arr ->
-            for (i in 0 until arr.length()) {
-                val a = arr.optString(i)
-                if (a.isNotBlank()) assets.add(a)
-            }
-        }
         callback(
             Result.success(
                 RenderedPageSnapshot(
                     url = obj.optString("url"),
                     title = obj.optString("title"),
                     html = html,
-                    assets = assets
+                    assets = parseAssets(obj)
                 )
             )
         )
@@ -297,12 +348,13 @@ class TabManager(
      * Asks the built-in capture extension to serialize the active page DOM after scripts ran.
      * The trigger is a WebExtension browser action click; the result comes back over native messaging.
      */
-    fun requestRenderedPage(timeoutMs: Long = 9000L, onResult: (Result<RenderedPageSnapshot>) -> Unit) {
+    fun requestRenderedPage(timeoutMs: Long = 20000L, onResult: (Result<RenderedPageSnapshot>) -> Unit) {
         val action = captureAction
         if (action == null) {
             onResult(Result.failure(IllegalStateException("Page capture extension is not ready")))
             return
         }
+        grabAssembler.reset()
         val token = Any()
         pendingRenderedGrab = onResult
         pendingGrabToken = token
@@ -321,9 +373,56 @@ class TabManager(
             if (pendingGrabToken === token) {
                 pendingRenderedGrab = null
                 pendingGrabToken = null
+                grabAssembler.reset()
                 onResult(Result.failure(IllegalStateException("Page capture timed out")))
             }
         }
+    }
+
+    suspend fun captureRenderedPage(timeoutMs: Long = 20000L): Result<RenderedPageSnapshot> =
+        suspendCancellableCoroutine { cont ->
+            requestRenderedPage(timeoutMs) { res ->
+                if (cont.isActive) cont.resume(res)
+            }
+        }
+
+    fun loadInActiveTab(url: String) {
+        getActiveSession()?.loadUri(url)
+    }
+
+    /** Loads a URL in the active tab and waits until GeckoView reports the page stop. */
+    suspend fun loadActiveTabAndWait(url: String, timeoutMs: Long = 20000L): Boolean =
+        withContext(Dispatchers.Main.immediate) {
+            val tabId = _state.value.activeTabId ?: return@withContext false
+            val session = sessions[tabId] ?: return@withContext false
+            val deferred = CompletableDeferred<Boolean>()
+            synchronized(pageLoadWaiters) {
+                pageLoadWaiters.getOrPut(tabId) { mutableListOf() }.add(deferred)
+            }
+            val previousSuppress = suppressHistoryRecording
+            suppressHistoryRecording = true
+            try {
+                session.loadUri(url)
+                withTimeoutOrNull(timeoutMs) { deferred.await() } ?: false
+            } finally {
+                suppressHistoryRecording = previousSuppress
+                synchronized(pageLoadWaiters) {
+                    pageLoadWaiters[tabId]?.remove(deferred)
+                }
+            }
+        }
+
+    /** Loads a linked page in the active tab, lets scripts run, then returns its rendered DOM. */
+    suspend fun loadAndCaptureRenderedPage(
+        url: String,
+        loadTimeoutMs: Long = 20000L,
+        settleMs: Long = 350L,
+        captureTimeoutMs: Long = 20000L
+    ): Result<RenderedPageSnapshot> = withContext(Dispatchers.Main.immediate) {
+        val loaded = loadActiveTabAndWait(url, loadTimeoutMs)
+        if (!loaded) return@withContext Result.failure(IllegalStateException("Page load failed: $url"))
+        delay(settleMs)
+        captureRenderedPage(captureTimeoutMs)
     }
 
     fun newTab(
@@ -461,7 +560,7 @@ class TabManager(
             ) {
                 val cleanUrl = url ?: return
                 updateTab(tabId) { it.copy(url = cleanUrl, lastErrorCategory = null, lastErrorCode = null) }
-                if (!isPrivate && cleanUrl.startsWith("http")) {
+                if (!isPrivate && cleanUrl.startsWith("http") && !suppressHistoryRecording) {
                     recordHistory(cleanUrl, _state.value.tabs.firstOrNull { it.id == tabId }?.title ?: cleanUrl)
                 }
                 persistSession()
@@ -504,6 +603,8 @@ class TabManager(
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
                 updateTab(tabId) { it.copy(isLoading = false, progress = 100) }
+                val waiters = synchronized(pageLoadWaiters) { pageLoadWaiters.remove(tabId) }
+                waiters?.forEach { it.complete(success) }
                 persistSession()
             }
         }

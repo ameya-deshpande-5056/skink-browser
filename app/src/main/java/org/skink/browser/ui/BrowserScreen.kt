@@ -661,19 +661,38 @@ fun BrowserScreen(
                                         if (!pageUrl.startsWith("http://") && !pageUrl.startsWith("https://")) return@DropdownMenuItem
                                         val baseDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
                                         val outDir = File(baseDir, "sites")
-                                        tabManager.showToast("Capturing rendered page…")
-                                        tabManager.requestRenderedPage { renderedResult ->
-                                            val rendered = renderedResult.getOrNull()
+                                        tabManager.showToast("Capturing rendered site…")
+                                        tabManager.requestRenderedPage(timeoutMs = 20000L) { renderedResult ->
+                                            val startRendered = renderedResult.getOrNull()
                                             scope.launch {
+                                                var navigated = false
                                                 val result = SiteGrabber(OkHttpClient(), outDir).grab(
                                                     startUrl = pageUrl,
-                                                    options = SiteGrabberOptions(depth = 1, maxPages = 30, saveAssets = true),
-                                                    renderedHtml = rendered?.html,
-                                                    prefetchedAssets = rendered?.assets.orEmpty()
+                                                    options = SiteGrabberOptions(
+                                                        depth = 1,
+                                                        maxPages = 30,
+                                                        saveAssets = true,
+                                                        jsRendered = true
+                                                    ),
+                                                    renderedHtml = startRendered?.html,
+                                                    prefetchedAssets = startRendered?.assets.orEmpty(),
+                                                    renderedPageProvider = { linkedUrl ->
+                                                        if (linkedUrl == pageUrl) {
+                                                            null
+                                                        } else {
+                                                            navigated = true
+                                                            tabManager.loadAndCaptureRenderedPage(linkedUrl).getOrNull()?.html
+                                                        }
+                                                    }
                                                 )
+                                                if (navigated) {
+                                                    tabManager.loadInActiveTab(pageUrl)
+                                                    tabManager.showToast("Restored original page")
+                                                }
                                                 result.onSuccess { r ->
-                                                    val suffix = if (rendered != null) " (rendered)" else ""
-                                                    tabManager.showToast("Saved ${r.savedPages.size} page(s) to Downloads/sites$suffix")
+                                                    tabManager.showToast(
+                                                        "Saved ${r.savedPages.size} page(s) to Downloads/sites (${r.renderedPages} rendered)"
+                                                    )
                                                 }.onFailure { e ->
                                                     tabManager.showToast("Site save failed: ${e.message ?: "unknown error"}")
                                                 }

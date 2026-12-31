@@ -52,6 +52,44 @@ class RenderedSiteGrabberTest {
     }
 
     @Test
+    fun grab_usesProviderForLinkedPagesAndCountsRendered() = runBlocking {
+        val dir = Files.createTempDirectory("skink-grab3").toFile()
+        try {
+            withServer { port ->
+                val start = "http://127.0.0.1:$port/app"
+                val linked = "http://127.0.0.1:$port/next"
+                val renderedStart = "<!DOCTYPE html><html><body><a href=\"/next\">Next</a><div id=\"js\">start rendered</div></body></html>"
+                val linkedHtml = "<!DOCTYPE html><html><body><div id=\"js\">linked rendered</div></body></html>"
+                val asked = mutableListOf<String>()
+                val result = SiteGrabber(outputDir = dir).grab(
+                    startUrl = start,
+                    options = SiteGrabberOptions(depth = 1, maxPages = 5, saveAssets = true, jsRendered = true),
+                    renderedHtml = renderedStart,
+                    renderedPageProvider = { url ->
+                        asked.add(url)
+                        if (url == linked) linkedHtml else null
+                    }
+                ).getOrThrow()
+                assertEquals(listOf(linked), asked)
+                assertEquals(2, result.savedPages.size)
+                assertEquals(2, result.renderedPages)
+                assertFalse(result.jsRenderedUnavailable)
+                assertTrue(result.savedPages.any { it.readText().contains("linked rendered") })
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun grab_ignoresProviderForNonHtmlLinks() {
+        assertTrue(SiteGrabber.looksNonHtml("https://example.com/file.zip"))
+        assertTrue(SiteGrabber.looksNonHtml("https://example.com/image.png?size=large"))
+        assertFalse(SiteGrabber.looksNonHtml("https://example.com/article"))
+        assertFalse(SiteGrabber.looksNonHtml("https://example.com/page.html"))
+    }
+
+    @Test
     fun grab_flagsJsRenderedUnavailableWithoutRenderedHtml() = runBlocking {
         val dir = Files.createTempDirectory("skink-grab2").toFile()
         try {
