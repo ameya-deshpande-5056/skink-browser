@@ -32,8 +32,8 @@ On Android 14+, GeckoView (`WebAuthnCredentialManager`) calls Android's `Credent
 
 ### How to Apply
 1. **Prerequisites:**
-   - Your package ID (`org.skink.browser`) and release certificate SHA-256 (`FF:9F:98:54:93:6A:D0:54:00:C9:CA:0C:72:9D:79:CB:AD:85:1D:95:E5:5B:89:7F:C8:BC:3E:8B:A9:72:52:48`) must be finalized (done).
-   - Register `org.skink.browser` in Google's Android Developer Console (Limited Distribution or Standard).
+   - Your package ID (`org.skink.browser`) and release certificate SHA-256 (`FF:9F:98:54:93:6A:D0:54:00:C9:CA:0C:72:9D:79:CB:AD:85:1D:95:E5:5B:89:7F:C8:BC:3E:8B:A9:72:52:48`) are finalized.
+   - No Google Play or Limited Distribution Developer Console account is needed for GitHub Releases distribution.
 2. **Submit Allowlist Request to Google:**
    - Follow Google's official Android Credential Manager documentation for privileged browsers (`android.com` → *Privileged apps / Credential Manager `CallingAppInfo` allowlist*).
    - Provide:
@@ -44,8 +44,7 @@ On Android 14+, GeckoView (`WebAuthnCredentialManager`) calls Android's `Credent
 
 ---
 
-## 3. Phase 1 Known Limitations
+## 3. Known Limitations & Measured APK Sizes
 - **Passkeys:** Not working until Google privileged browser approval is granted.
-- **Safe Browsing:** Configured in `SkinkApplication` (`ContentBlocking.SafeBrowsing.*`) and wired in `TabManager.onLoadError`; **not yet runtime-tested on a live device/emulator** (manual test needed on `https://testsafebrowsing.appspot.com/s/malware.html` and `phishing.html`).
-- **Download Manager & Extensions:** Not yet implemented (scheduled for Phase 2 and Phase 3).
-- **Release APK Size:** Measured `app-arm64-v8a-release.apk` = 192 MB, `app-armeabi-v7a-release.apk` = 153 MB (driven by GeckoView 162's `libxul.so` + `omni.ja`).
+- **Safe Browsing & Live Device Tests:** Configured in `SkinkApplication`, wired in `TabManager`, and unit/screenshot-tested locally, but **not yet runtime-tested on a physical device**.
+- **Release APK Size (Measured with GeckoView 162 + `ffmpeg-ssl` + `libtorrent4j` + R8):** `app-arm64-v8a-release.apk` = **240 MB**, `app-armeabi-v7a-release.apk` = **194 MB**.
