@@ -270,26 +270,20 @@ fun BrowserScreen(
         destination = SkinkDestination.BROWSER
     }
     var showTabSwitcher by remember { mutableStateOf(false) }
+    val activeGeckoViewRef = remember { arrayOfNulls<GeckoView>(1) }
+    val captureActiveTabPreview: () -> Unit = {
+        val view = activeGeckoViewRef[0]
+        val tabId = uiState.activeTabId
+        if (view != null && view.session != null && tabId != null) {
+            runCatching {
+                view.capturePixels().accept({ bitmap ->
+                    if (bitmap != null) tabManager.setTabPreview(tabId, bitmap)
+                }, { _ -> })
+            }
+        }
+    }
     LaunchedEffect(showTabSwitcher) {
         if (!showTabSwitcher) tabManager.clearTabPreviews()
-    }
-    LaunchedEffect(activeSession, uiState.activeTabId, showTabSwitcher) {
-        if (!showTabSwitcher) return@LaunchedEffect
-        val session = activeSession ?: return@LaunchedEffect
-        val tabId = uiState.activeTabId ?: return@LaunchedEffect
-        val display = try {
-            session.acquireDisplay()
-        } catch (_: Throwable) {
-            return@LaunchedEffect
-        }
-        try {
-            display.capturePixels().accept({ bitmap ->
-                if (bitmap != null) tabManager.setTabPreview(tabId, bitmap)
-            }, { _ -> })
-                .finally_ { session.releaseDisplay(display) }
-        } catch (_: Throwable) {
-            session.releaseDisplay(display)
-        }
     }
     var showMenu by remember { mutableStateOf(false) }
     var showPageInfo by remember { mutableStateOf(false) }
@@ -916,13 +910,18 @@ fun BrowserScreen(
                                             onBookmark = { toggleBookmarkWithUndo() },
                                             onDownloads = { destination = SkinkDestination.DOWNLOADS; sidePanelDestination = if (windowInfo.isTablet) SkinkDestination.DOWNLOADS else null },
                                             onExtensions = { destination = SkinkDestination.EXTENSIONS; sidePanelDestination = if (windowInfo.isTablet) SkinkDestination.EXTENSIONS else null },
-                                            onTabs = { showTabSwitcher = true; openInBrowser() },
+                                            onTabs = {
+                                                captureActiveTabPreview()
+                                                showTabSwitcher = true
+                                                openInBrowser()
+                                            },
                                             onShortcut = { shortcut ->
                                                 destination = when (shortcut) {
                                                     ToolbarShortcut.DOWNLOADS -> SkinkDestination.DOWNLOADS
                                                     ToolbarShortcut.BOOKMARKS -> SkinkDestination.BOOKMARKS
                                                     ToolbarShortcut.EXTENSIONS -> SkinkDestination.EXTENSIONS
                                                     ToolbarShortcut.TABS -> {
+                                                        captureActiveTabPreview()
                                                         showTabSwitcher = true
                                                         SkinkDestination.BROWSER
                                                     }
@@ -1003,7 +1002,10 @@ fun BrowserScreen(
                                                     openInBrowser()
                                                 }
                                             },
-                                            onOpenSwitcher = { showTabSwitcher = true }
+                                            onOpenSwitcher = {
+                                                captureActiveTabPreview()
+                                                showTabSwitcher = true
+                                            }
                                         )
                                         HorizontalDivider(color = SkinkThemeTokens.semantic.divider)
                                     }
@@ -1089,8 +1091,20 @@ fun BrowserScreen(
                                         onEditShortcuts = { destination = SkinkDestination.SETTINGS }
                                     )
                                     activeSession != null -> AndroidView(
-                                        factory = { ctx -> GeckoView(ctx) },
-                                        update = { view -> if (view.session !== activeSession) view.setSession(activeSession) },
+                                        factory = { ctx ->
+                                            GeckoView(ctx).also { activeGeckoViewRef[0] = it }
+                                        },
+                                        update = { view ->
+                                            activeGeckoViewRef[0] = view
+                                            if (view.session !== activeSession) {
+                                                if (view.session != null) view.releaseSession()
+                                                view.setSession(activeSession)
+                                            }
+                                        },
+                                        onRelease = { view ->
+                                            if (activeGeckoViewRef[0] === view) activeGeckoViewRef[0] = null
+                                            if (view.session != null) view.releaseSession()
+                                        },
                                         modifier = Modifier.fillMaxSize()
                                     )
                                     else -> SkinkStateView(

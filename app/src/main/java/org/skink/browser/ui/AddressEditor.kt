@@ -81,8 +81,7 @@ fun AddressEditorContent(
         modifier = Modifier
             .fillMaxWidth()
             .wrapContentHeight()
-            .systemBarsPadding()
-            .imePadding(),
+            .systemBarsPadding(),
         color = MaterialTheme.colorScheme.background
     ) {
         Column(
@@ -168,7 +167,7 @@ fun AddressEditorContent(
                 ) { Text("Go") }
             }
             HorizontalDivider(color = SkinkThemeTokens.semantic.divider)
-            Box(modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp)) {
+            Box(modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp)) {
                 AddressSuggestionPanel(
                     query = urlInputState.text.toString(),
                     suggestions = suggestions,

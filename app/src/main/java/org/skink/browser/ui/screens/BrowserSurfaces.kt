@@ -1332,7 +1332,15 @@ fun ExtensionPopupDialog(
                 HorizontalDivider(color = SkinkThemeTokens.semantic.divider)
                 AndroidView(
                     factory = { ctx -> GeckoView(ctx).apply { setSession(session) } },
-                    update = { view -> if (view.session !== session) view.setSession(session) },
+                    update = { view ->
+                        if (view.session !== session) {
+                            if (view.session != null) view.releaseSession()
+                            view.setSession(session)
+                        }
+                    },
+                    onRelease = { view ->
+                        if (view.session != null) view.releaseSession()
+                    },
                     modifier = Modifier.fillMaxWidth().weight(1f)
                 )
             }

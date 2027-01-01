@@ -1,10 +1,21 @@
 package org.skink.browser.ui
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.unit.height
+import org.junit.Assert.assertTrue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.unit.dp
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -92,5 +103,52 @@ class BrowserToolbarTest {
     fun tabletToolbar_bookmarkedStateChangesLabel() {
         setToolbar(tablet = true, isBookmarked = true)
         composeRule.onNodeWithContentDescription("Remove bookmark").assertIsDisplayed()
+    }
+
+    @Test
+    fun phoneToolbar_inScaffoldTopBar_doesNotExpandOverContent() {
+        composeRule.setContent {
+            org.skink.browser.ui.theme.SkinkTheme(
+                darkModeOption = org.skink.browser.data.DarkModeOption.LIGHT,
+                allowDynamicColor = false
+            ) {
+                Scaffold(
+                    modifier = Modifier.fillMaxSize(),
+                    topBar = {
+                        BrowserToolbarContent(
+                            windowInfo = windowInfo(tablet = false),
+                            activeTab = org.skink.browser.browser.TabUiState(
+                                id = "t",
+                                url = "https://duckduckgo.com/?q=qwerty"
+                            ),
+                            isBookmarked = false,
+                            tabCount = 1,
+                            settings = org.skink.browser.data.BrowserSettings(),
+                            onBack = {},
+                            onForward = {},
+                            onOpenEditor = {},
+                            onReloadOrStop = {},
+                            onHome = {},
+                            onBookmark = {},
+                            onDownloads = {},
+                            onExtensions = {},
+                            onTabs = {},
+                            onShortcut = {},
+                            onMore = {}
+                        )
+                    }
+                ) { padding ->
+                    Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+                        Text("Page content")
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        val addressBar = composeRule.onNodeWithContentDescription("Address and search bar")
+            .assertIsDisplayed()
+        val bounds = addressBar.getBoundsInRoot()
+        assertTrue("Expected compact address bar height, got ${bounds.height}", bounds.height <= 72.dp)
+        composeRule.onNodeWithText("Page content").assertIsDisplayed()
     }
 }

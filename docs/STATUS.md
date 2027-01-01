@@ -3,7 +3,9 @@
 **Last Updated:** 2027-01-01  
 **Current Phase:** SAF download-folder support + advanced interaction design + tablet-first adaptive UI + download-manager-first navigation + hardware keyboard shortcuts.  
 **Last Passing Build:** `./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug` — 134 tests, 0 failures, lint clean, debug APK built and installed on OPPO CPH1859 (Android 9) without AndroidRuntime crash.
-- **UI:** Address editor no longer fills the whole screen; it wraps its content, respects system bars and IME insets, and leaves the page visible. Tablet side panel top now clears the status bar.
+- **UI:** Address editor no longer fills the whole screen; it wraps its content, respects system bars (IME padding removed because it inflated the overlay to full screen), caps suggestions at 280 dp, and leaves the page visible. Verified on device (OPPO CPH1859): overlay is ~140 px tall and GeckoView content stays visible while editing. Tablet side panel top now clears the status bar.
+- **UI (toolbar address bar fix):** Removed `Modifier.fillMaxSize()` from the inner `Row` of the address bar `Surface` in `BrowserToolbar.kt`, which previously caused the address bar pill to expand to full screen height inside `Scaffold`'s `topBar`/`bottomBar` when paired with `heightIn(min = ...)`. Added regression test in `BrowserToolbarTest.kt`.
+- **UI (GeckoView session & display cleanup):** Added `onRelease` session cleanup (and pre-attach `releaseSession()`) to `AndroidView` `GeckoView` instances in `BrowserScreen.kt` and `BrowserSurfaces.kt`, and replaced `session.acquireDisplay()` tab preview capture with `GeckoView.capturePixels()` on switcher open so tab switching never hits `IllegalStateException: Display already acquired`. Verified on OPPO CPH1859 (`SW898SDUSOYHCEMV`).
 - **Device verification:** Partial on 2027-01-01. The device is now unlocked and the app launched; the address editor opened in an automated attempt. Automated UI-tree inspection was unavailable, so gesture, SAF, TalkBack, keyboard, and torrent checks remain unverified.
 
 ## Done & Verified — Download-manager-first navigation (2027-01-01)

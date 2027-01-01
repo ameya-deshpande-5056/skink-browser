@@ -28,7 +28,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
@@ -99,7 +98,9 @@ fun BrowserToolbarContent(
         tonalElevation = SkinkElevation.none
     ) {
         Row(
-            modifier = Modifier.fillMaxSize().padding(horizontal = SkinkSpacing.md),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = SkinkSpacing.md, vertical = SkinkSpacing.xs),
             verticalAlignment = Alignment.CenterVertically
         ) {
             val isInsecureHttp = activeTab?.url?.startsWith("http://") == true
