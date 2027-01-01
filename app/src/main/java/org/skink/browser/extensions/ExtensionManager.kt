@@ -20,7 +20,17 @@ data class ExtensionItem(
     val allowedInPrivate: Boolean,
     val optionsPageUrl: String?,
     val openOptionsInTab: Boolean,
-    val raw: WebExtension
+    val developer: String = "",
+    val description: String = "",
+    val homepageUrl: String = "",
+    val requiredPermissions: List<String> = emptyList(),
+    val requiredOrigins: List<String> = emptyList(),
+    val optionalPermissions: List<String> = emptyList(),
+    val optionalOrigins: List<String> = emptyList(),
+    val grantedOptionalPermissions: List<String> = emptyList(),
+    val signedState: Int = 0,
+    val temporary: Boolean = false,
+    val raw: WebExtension? = null
 )
 
 data class ExtensionActionItem(
@@ -33,7 +43,22 @@ data class ExtensionActionItem(
 data class PendingExtensionPrompt(
     val title: String,
     val permissions: List<String>,
+    val extensionName: String = "",
+    val version: String = "",
+    val developer: String = "",
+    val description: String = "",
+    val requiredPermissions: List<String> = emptyList(),
+    val optionalPermissions: List<String> = emptyList(),
+    val requiredOrigins: List<String> = emptyList(),
+    val optionalOrigins: List<String> = emptyList(),
+    val dataCollectionPermissions: List<String> = emptyList(),
     val onDecision: (Boolean) -> Unit
+)
+
+data class ExtensionIssue(
+    val message: String,
+    val extensionId: String = "",
+    val timestampMs: Long = System.currentTimeMillis()
 )
 
 data class ExtensionUiState(
@@ -41,7 +66,9 @@ data class ExtensionUiState(
     val actions: List<ExtensionActionItem> = emptyList(),
     val pendingPrompt: PendingExtensionPrompt? = null,
     val activePopupSession: GeckoSession? = null,
-    val statusMessage: String? = null
+    val activePopupTitle: String = "",
+    val statusMessage: String? = null,
+    val issues: List<ExtensionIssue> = emptyList()
 )
 
 /**
@@ -73,11 +100,21 @@ class ExtensionManager(
             ): GeckoResult<WebExtension.PermissionPromptResponse> {
                 val result = GeckoResult<WebExtension.PermissionPromptResponse>()
                 val perms = (permissions.toList() + origins.toList() + dataCollectionPermissions.toList()).distinct()
+                val meta = extension.metaData
                 _state.update {
                     it.copy(
                         pendingPrompt = PendingExtensionPrompt(
-                            title = "Install ${extension.metaData.name ?: extension.id}?",
-                            permissions = perms
+                            title = "Add ${meta.name ?: extension.id}?",
+                            permissions = perms,
+                            extensionName = (meta.name ?: extension.id).toString(),
+                            version = (meta.version ?: "").toString(),
+                            developer = (meta.creatorName ?: "").toString(),
+                            description = (meta.description ?: "").toString(),
+                            requiredPermissions = permissions.toList(),
+                            optionalPermissions = safeList(meta.optionalPermissions),
+                            requiredOrigins = origins.toList().filter { it.contains("://") || it.contains(":") },
+                            optionalOrigins = safeList(meta.optionalOrigins),
+                            dataCollectionPermissions = dataCollectionPermissions.toList()
                         ) { allow ->
                             _state.update { s -> s.copy(pendingPrompt = null) }
                             result.complete(
@@ -101,11 +138,21 @@ class ExtensionManager(
             ): GeckoResult<AllowOrDeny> {
                 val result = GeckoResult<AllowOrDeny>()
                 val perms = (permissions.toList() + origins.toList() + dataCollectionPermissions.toList()).distinct()
+                val meta = currentlyInstalled.metaData
                 _state.update {
                     it.copy(
                         pendingPrompt = PendingExtensionPrompt(
-                            title = "Update ${currentlyInstalled.metaData.name ?: currentlyInstalled.id}?",
-                            permissions = perms
+                            title = "Update ${meta.name ?: currentlyInstalled.id}?",
+                            permissions = perms,
+                            extensionName = (meta.name ?: currentlyInstalled.id).toString(),
+                            version = (meta.version ?: "").toString(),
+                            developer = (meta.creatorName ?: "").toString(),
+                            description = (meta.description ?: "").toString(),
+                            requiredPermissions = permissions.toList(),
+                            optionalPermissions = safeList(meta.optionalPermissions),
+                            requiredOrigins = origins.toList(),
+                            optionalOrigins = safeList(meta.optionalOrigins),
+                            dataCollectionPermissions = dataCollectionPermissions.toList()
                         ) { allow ->
                             _state.update { s -> s.copy(pendingPrompt = null) }
                             result.complete(if (allow) AllowOrDeny.ALLOW else AllowOrDeny.DENY)
@@ -123,11 +170,21 @@ class ExtensionManager(
             ): GeckoResult<AllowOrDeny> {
                 val result = GeckoResult<AllowOrDeny>()
                 val perms = (permissions.toList() + origins.toList() + dataCollectionPermissions.toList()).distinct()
+                val meta = extension.metaData
                 _state.update {
                     it.copy(
                         pendingPrompt = PendingExtensionPrompt(
-                            title = "${extension.metaData.name ?: extension.id} requests additional permissions",
-                            permissions = perms
+                            title = "${meta.name ?: extension.id} requests more permissions",
+                            permissions = perms,
+                            extensionName = (meta.name ?: extension.id).toString(),
+                            version = (meta.version ?: "").toString(),
+                            developer = (meta.creatorName ?: "").toString(),
+                            description = (meta.description ?: "").toString(),
+                            requiredPermissions = permissions.toList(),
+                            optionalPermissions = safeList(meta.optionalPermissions),
+                            requiredOrigins = origins.toList(),
+                            optionalOrigins = safeList(meta.optionalOrigins),
+                            dataCollectionPermissions = dataCollectionPermissions.toList()
                         ) { allow ->
                             _state.update { s -> s.copy(pendingPrompt = null) }
                             result.complete(if (allow) AllowOrDeny.ALLOW else AllowOrDeny.DENY)
@@ -146,20 +203,32 @@ class ExtensionManager(
                     .filter { !it.isBuiltIn }
                     .map { ext ->
                         bindExtensionDelegates(ext)
+                        val meta = ext.metaData
                         ExtensionItem(
                             id = ext.id,
-                            name = ext.metaData.name ?: ext.id,
-                            version = ext.metaData.version ?: "",
-                            enabled = ext.metaData.enabled,
-                            allowedInPrivate = ext.metaData.allowedInPrivateBrowsing,
-                            optionsPageUrl = ext.metaData.optionsPageUrl,
-                            openOptionsInTab = ext.metaData.openOptionsPageInTab,
+                            name = (meta.name ?: ext.id).toString(),
+                            version = (meta.version ?: "").toString(),
+                            enabled = meta.enabled,
+                            allowedInPrivate = meta.allowedInPrivateBrowsing,
+                            optionsPageUrl = meta.optionsPageUrl,
+                            openOptionsInTab = meta.openOptionsPageInTab,
+                            developer = (meta.creatorName ?: "").toString(),
+                            description = (meta.description ?: "").toString(),
+                            homepageUrl = (meta.homepageUrl ?: "").toString(),
+                            requiredPermissions = safeList(meta.requiredPermissions),
+                            requiredOrigins = safeList(meta.requiredOrigins),
+                            optionalPermissions = safeList(meta.optionalPermissions),
+                            optionalOrigins = safeList(meta.optionalOrigins),
+                            grantedOptionalPermissions = safeList(meta.grantedOptionalPermissions),
+                            signedState = meta.signedState,
+                            temporary = meta.temporary,
                             raw = ext
                         )
                     }
                 _state.update { it.copy(extensions = items) }
             },
             { err ->
+                recordIssue("Failed to list extensions: ${err?.message ?: "unknown error"}")
                 _state.update { it.copy(statusMessage = "Failed to list extensions: ${err?.message}") }
             }
         )
@@ -199,7 +268,12 @@ class ExtensionManager(
             ): GeckoResult<GeckoSession> {
                 val popupSession = GeckoSession()
                 popupSession.open(runtime)
-                _state.update { it.copy(activePopupSession = popupSession) }
+                _state.update {
+                    it.copy(
+                        activePopupSession = popupSession,
+                        activePopupTitle = (extension.metaData.name ?: extension.id).toString()
+                    )
+                }
                 return GeckoResult.fromValue(popupSession)
             }
 
@@ -209,7 +283,12 @@ class ExtensionManager(
             ): GeckoResult<GeckoSession> {
                 val popupSession = GeckoSession()
                 popupSession.open(runtime)
-                _state.update { it.copy(activePopupSession = popupSession) }
+                _state.update {
+                    it.copy(
+                        activePopupSession = popupSession,
+                        activePopupTitle = (extension.metaData.name ?: extension.id).toString()
+                    )
+                }
                 return GeckoResult.fromValue(popupSession)
             }
         }
@@ -218,7 +297,8 @@ class ExtensionManager(
 
     fun bindSessionDelegates(session: GeckoSession) {
         _state.value.extensions.forEach { item ->
-            session.webExtensionController.setTabDelegate(item.raw, object : WebExtension.SessionTabDelegate {
+            val raw = item.raw ?: return@forEach
+            session.webExtensionController.setTabDelegate(raw, object : WebExtension.SessionTabDelegate {
                 override fun onCloseTab(extension: WebExtension?, session: GeckoSession): GeckoResult<AllowOrDeny> {
                     onCloseTab(session)
                     return GeckoResult.fromValue(AllowOrDeny.ALLOW)
@@ -246,7 +326,7 @@ class ExtensionManager(
 
     fun closePopup() {
         _state.value.activePopupSession?.close()
-        _state.update { it.copy(activePopupSession = null) }
+        _state.update { it.copy(activePopupSession = null, activePopupTitle = "") }
     }
 
     fun installFromUri(uri: Uri) {
@@ -256,29 +336,33 @@ class ExtensionManager(
                 refreshExtensions()
             },
             { err ->
+                recordIssue("Install failed: ${err?.message ?: "unknown error"}")
                 _state.update { it.copy(statusMessage = "Install failed: ${err?.message}") }
             }
         )
     }
 
     fun setEnabled(item: ExtensionItem, enabled: Boolean) {
+        val raw = item.raw ?: return
         val call = if (enabled) {
-            controller.enable(item.raw, WebExtensionController.EnableSource.USER)
+            controller.enable(raw, WebExtensionController.EnableSource.USER)
         } else {
-            controller.disable(item.raw, WebExtensionController.EnableSource.USER)
+            controller.disable(raw, WebExtensionController.EnableSource.USER)
         }
         call.accept({ refreshExtensions() }, { refreshExtensions() })
     }
 
     fun setAllowedInPrivate(item: ExtensionItem, allowed: Boolean) {
-        controller.setAllowedInPrivateBrowsing(item.raw, allowed).accept(
+        val raw = item.raw ?: return
+        controller.setAllowedInPrivateBrowsing(raw, allowed).accept(
             { refreshExtensions() },
             { refreshExtensions() }
         )
     }
 
     fun remove(item: ExtensionItem) {
-        controller.uninstall(item.raw).accept({ refreshExtensions() }, { refreshExtensions() })
+        val raw = item.raw ?: return
+        controller.uninstall(raw).accept({ refreshExtensions() }, { refreshExtensions() })
     }
 
     fun openOptions(item: ExtensionItem) {
@@ -288,11 +372,23 @@ class ExtensionManager(
 
     fun checkForExtensionUpdates() {
         _state.value.extensions.forEach { item ->
-            controller.update(item.raw).accept({ refreshExtensions() }, { })
+            val raw = item.raw ?: return@forEach
+            controller.update(raw).accept(
+                { refreshExtensions() },
+                { err -> recordIssue("Update failed for ${item.name}: ${err?.message ?: "unknown error"}", item.id) }
+            )
         }
     }
 
     fun clearStatusMessage() {
         _state.update { it.copy(statusMessage = null) }
     }
+
+    private fun recordIssue(message: String, extensionId: String = "") {
+        _state.update { state ->
+            state.copy(issues = (state.issues + ExtensionIssue(message, extensionId)).takeLast(30))
+        }
+    }
+
+    private fun safeList(values: Array<String>?): List<String> = values?.filter { it.isNotBlank() } ?: emptyList()
 }

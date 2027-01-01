@@ -36,6 +36,68 @@ class BrowserStorageTest {
     }
 
     @Test
+    fun legacySessionWithDuplicateTabIds_isDeduplicatedOnLoad() {
+        val app = RuntimeEnvironment.getApplication()
+        val storage = BrowserStorage(app)
+        val dir = java.io.File(app.filesDir, "skink_state").apply { mkdirs() }
+        val duplicateId = "59232187-6cbb-470e-b122-5073c9e2fbb6"
+        val raw = kotlinx.serialization.json.Json { encodeDefaults = true }
+            .encodeToString(
+                SavedSession(
+                    tabs = listOf(
+                        SavedTab(id = duplicateId, url = "https://example.com/a", title = "A"),
+                        SavedTab(id = duplicateId, url = "https://example.com/a", title = "A"),
+                        SavedTab(id = "second", url = "https://example.org", title = "B")
+                    ),
+                    activeTabId = duplicateId,
+                    recentlyClosed = listOf(
+                        SavedTab(id = duplicateId, url = "https://example.com/a", title = "A"),
+                        SavedTab(id = duplicateId, url = "https://example.com/a", title = "A")
+                    )
+                )
+            )
+        java.io.File(dir, "session.json").writeText(raw)
+
+        val loaded = storage.loadSession()
+        assertEquals(listOf(duplicateId, "second"), loaded.tabs.map { it.id })
+        assertEquals(listOf(duplicateId), loaded.recentlyClosed.map { it.id })
+        assertEquals(duplicateId, loaded.activeTabId)
+
+        storage.saveSession(
+            SavedSession(
+                tabs = listOf(
+                    SavedTab(id = "dup", url = "https://a.example", title = "A"),
+                    SavedTab(id = "dup", url = "https://a.example", title = "A")
+                ),
+                activeTabId = "dup"
+            )
+        )
+        assertEquals(listOf("dup"), storage.loadSession().tabs.map { it.id })
+    }
+
+    @Test
+    fun session_roundTripPersistsTabGroupColor() {
+        val storage = BrowserStorage(RuntimeEnvironment.getApplication())
+        storage.saveSession(
+            SavedSession(
+                tabs = listOf(
+                    SavedTab(
+                        id = "grouped",
+                        url = "https://example.com",
+                        title = "Grouped",
+                        groupName = "Work",
+                        groupColor = TabGroupColor.TEAL
+                    )
+                ),
+                activeTabId = "grouped"
+            )
+        )
+        val loaded = storage.loadSession()
+        assertEquals("Work", loaded.tabs.single().groupName)
+        assertEquals(TabGroupColor.TEAL, loaded.tabs.single().groupColor)
+    }
+
+    @Test
     fun settings_roundTripPersistsSecurityFlags() {
         val storage = BrowserStorage(RuntimeEnvironment.getApplication())
         storage.saveSettings(

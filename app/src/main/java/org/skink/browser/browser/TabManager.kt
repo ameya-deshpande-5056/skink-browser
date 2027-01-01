@@ -1,5 +1,7 @@
 package org.skink.browser.browser
 
+import android.graphics.Bitmap
+
 import android.app.NotificationManager
 import android.content.Context
 import android.net.Uri
@@ -50,6 +52,7 @@ import org.skink.browser.data.ReadingListEntry
 import org.skink.browser.data.SavedSession
 import org.skink.browser.data.SavedTab
 import org.skink.browser.data.SiteSettingEntry
+import org.skink.browser.data.TabGroupColor
 import org.skink.browser.downloads.BlobChunkAssembler
 import org.skink.browser.downloads.BlobDownload
 import org.skink.browser.downloads.BlobEndReply
@@ -81,6 +84,8 @@ data class TabUiState(
     val canGoForward: Boolean = false,
     val desktopMode: Boolean = false,
     val groupName: String? = null,
+    val groupColor: TabGroupColor? = null,
+    val pinned: Boolean = false,
     val isUnloaded: Boolean = false,
     val lastActiveAtMs: Long = System.currentTimeMillis(),
     val lastErrorCategory: Int? = null,
@@ -95,6 +100,16 @@ data class PendingPermissionPrompt(
 data class ReaderArticle(
     val title: String,
     val paragraphs: List<String>
+)
+
+data class PageContextElement(
+    val linkUri: String = "",
+    val srcUri: String = "",
+    val title: String = "",
+    val altText: String = "",
+    val linkText: String = "",
+    val baseUri: String = "",
+    val type: Int = 0
 )
 
 data class BrowserUiState(
@@ -117,7 +132,9 @@ data class BrowserUiState(
     val findCurrentIndex: Int = 0,
     val toastMessage: String? = null,
     val focusAddressBar: Boolean = false,
-    val pendingExternalLink: String? = null
+    val pendingExternalLink: String? = null,
+    val contextMenu: PageContextElement? = null,
+    val tabPreviews: Map<String, Bitmap> = emptyMap()
 )
 
 class TabManager(
@@ -323,12 +340,12 @@ class TabManager(
         val saved = storage.loadSession()
         val now = System.currentTimeMillis()
         val cutoffDays = _state.value.settings.closeOldTabsDays
-        val filtered = if (cutoffDays > 0) {
+        val filtered = (if (cutoffDays > 0) {
             val cutoffMs = now - cutoffDays * 24L * 3600L * 1000L
             saved.tabs.filter { it.lastActiveAtMs >= cutoffMs }
-        } else saved.tabs
+        } else saved.tabs).filterNot { it.isPrivate }.distinctBy { it.id }
 
-        _state.update { it.copy(recentlyClosed = saved.recentlyClosed) }
+        _state.update { it.copy(recentlyClosed = saved.recentlyClosed.distinctBy { it.id }) }
 
         if (filtered.isEmpty()) {
             newTab(url = "about:blank", isPrivate = false)
@@ -349,6 +366,8 @@ class TabManager(
                         isPrivate = false,
                         desktopMode = st.desktopMode,
                         groupName = st.groupName,
+                        groupColor = st.groupColor,
+                        pinned = st.pinned,
                         isUnloaded = true,
                         lastActiveAtMs = st.lastActiveAtMs
                     )
@@ -529,7 +548,9 @@ class TabManager(
         url: String = "about:blank",
         isPrivate: Boolean = false,
         groupName: String? = null,
-        sessionStateJson: String? = null
+        groupColor: TabGroupColor? = null,
+        sessionStateJson: String? = null,
+        pinned: Boolean = false
     ): String {
         val id = UUID.randomUUID().toString()
         createSessionTab(
@@ -538,7 +559,9 @@ class TabManager(
             title = if (isPrivate) "Private Tab" else "New Tab",
             isPrivate = isPrivate,
             groupName = groupName,
-            sessionStateJson = sessionStateJson
+            groupColor = groupColor,
+            sessionStateJson = sessionStateJson,
+            pinned = pinned
         )
         if (sessionStateJson.isNullOrBlank() && url.isNotBlank() && url != "about:blank") {
             sessions[id]?.loadUri(url)
@@ -557,14 +580,15 @@ class TabManager(
         val session = GeckoSession(settings)
         attachDelegates(id, session, isPrivate)
         sessions[id] = session
+        val tab = TabUiState(
+            id = id,
+            url = url,
+            title = if (isPrivate) "Private tab" else "New tab",
+            isPrivate = isPrivate
+        )
         _state.update { s ->
             s.copy(
-                tabs = s.tabs + TabUiState(
-                    id = id,
-                    url = url,
-                    title = if (isPrivate) "Private tab" else "New tab",
-                    isPrivate = isPrivate
-                ),
+                tabs = appendTabIfAbsent(s.tabs, tab),
                 activeTabId = id
             )
         }
@@ -578,7 +602,9 @@ class TabManager(
         isPrivate: Boolean,
         desktopMode: Boolean = false,
         groupName: String? = null,
-        sessionStateJson: String? = null
+        groupColor: TabGroupColor? = null,
+        sessionStateJson: String? = null,
+        pinned: Boolean = false
     ) {
         val settings = GeckoSessionSettings.Builder()
             .usePrivateMode(isPrivate)
@@ -600,17 +626,20 @@ class TabManager(
             session.loadUri(url)
         }
         sessions[id] = session
+        val tab = TabUiState(
+            id = id,
+            url = url,
+            title = title,
+            isPrivate = isPrivate,
+            desktopMode = desktopMode,
+            groupName = groupName,
+            groupColor = groupColor,
+            pinned = pinned
+        )
         _state.update { s ->
-            s.copy(
-                tabs = s.tabs + TabUiState(
-                    id = id,
-                    url = url,
-                    title = title,
-                    isPrivate = isPrivate,
-                    desktopMode = desktopMode,
-                    groupName = groupName
-                )
-            )
+            // Restored tabs already have a placeholder entry. Opening their session must
+            // not append a second entry with the same id.
+            s.copy(tabs = appendTabIfAbsent(s.tabs, tab))
         }
     }
 
@@ -710,6 +739,27 @@ class TabManager(
         }
 
         session.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onContextMenu(
+                session: GeckoSession,
+                screenX: Int,
+                screenY: Int,
+                element: GeckoSession.ContentDelegate.ContextElement
+            ) {
+                _state.update {
+                    it.copy(
+                        contextMenu = PageContextElement(
+                            linkUri = (element.linkUri ?: "").toString(),
+                            srcUri = (element.srcUri ?: "").toString(),
+                            title = (element.title ?: "").toString(),
+                            altText = (element.altText ?: "").toString(),
+                            linkText = (element.linkText ?: "").toString(),
+                            baseUri = (element.baseUri ?: "").toString(),
+                            type = element.type
+                        )
+                    )
+                }
+            }
+
             override fun onTitleChange(session: GeckoSession, title: String?) {
                 val cleanTitle = title?.takeIf { it.isNotBlank() } ?: return
                 updateTab(tabId) { it.copy(title = cleanTitle) }
@@ -837,7 +887,9 @@ class TabManager(
                 isPrivate = tab.isPrivate,
                 desktopMode = tab.desktopMode,
                 groupName = tab.groupName,
-                sessionStateJson = savedSessionStates[tab.id]
+                groupColor = tab.groupColor,
+                sessionStateJson = savedSessionStates[tab.id],
+                pinned = tab.pinned
             )
             updateTab(id) { it.copy(isUnloaded = false, lastActiveAtMs = System.currentTimeMillis()) }
         } else {
@@ -857,31 +909,78 @@ class TabManager(
         if (next != idx) selectTab(tabs[next].id)
     }
 
-    fun assignTabGroup(tabId: String, groupName: String?) {
-        updateTab(tabId) { it.copy(groupName = groupName?.takeIf { g -> g.isNotBlank() }) }
+    fun setTabPreview(tabId: String, bitmap: Bitmap?) {
+        _state.update { s ->
+            s.copy(tabPreviews = TabManager.setTabPreview(s.tabPreviews, tabId, bitmap))
+        }
+    }
+
+    /**
+     * Clears all tab previews and recycles their bitmaps. Call only when the tab
+     * switcher is closed, so no preview is still being drawn.
+     */
+    fun clearTabPreviews() {
+        _state.update { s ->
+            s.tabPreviews.values.forEach { bitmap ->
+                if (!bitmap.isRecycled) bitmap.recycle()
+            }
+            s.copy(tabPreviews = emptyMap())
+        }
+    }
+
+    fun assignTabGroup(tabId: String, groupName: String?, groupColor: TabGroupColor? = null) {
+        updateTab(tabId) {
+            val cleanName = groupName?.takeIf { g -> g.isNotBlank() }
+            it.copy(
+                groupName = cleanName,
+                groupColor = if (cleanName == null) null else (groupColor ?: it.groupColor ?: TabGroupColor.BLUE)
+            )
+        }
         persistSession()
     }
 
-    fun closeTab(id: String) {
-        val closing = _state.value.tabs.firstOrNull { it.id == id }
-        val cachedState = savedSessionStates.remove(id)
-        sessions.remove(id)?.close()
+    /** Moves a tab by [offset] positions among tabs of the same public/private mode. */
+    fun moveTab(id: String, offset: Int) {
+        if (offset == 0) return
+        var changed = false
         _state.update { s ->
-            val remaining = s.tabs.filterNot { it.id == id }
-            val nextActive = if (s.activeTabId == id) remaining.lastOrNull()?.id else s.activeTabId
-            val closedList = if (closing != null && !closing.isPrivate && closing.url != "about:blank") {
-                (listOf(
+            val updated = reorderTabByOffset(s.tabs, id, offset)
+            changed = updated != s.tabs
+            if (changed) s.copy(tabs = updated) else s
+        }
+        if (changed) persistSession()
+    }
+
+    fun closeTab(id: String) {
+        closeTabs(setOf(id))
+    }
+
+    fun closeTabs(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        val closing = _state.value.tabs.filter { it.id in ids }
+        if (closing.isEmpty()) return
+        val cachedStates = closing.associate { it.id to savedSessionStates.remove(it.id) }
+        closing.forEach { sessions.remove(it.id)?.close() }
+        _state.update { s ->
+            val remaining = s.tabs.filterNot { it.id in ids }
+            val nextActive = if (s.activeTabId in ids) remaining.lastOrNull()?.id else s.activeTabId
+            val updatedPreviews = TabManager.removeTabPreviews(s.tabPreviews, ids)
+            val newlyClosed = closing
+                .filter { !it.isPrivate && it.url != "about:blank" }
+                .map { tab ->
                     SavedTab(
-                        id = closing.id,
-                        url = closing.url,
-                        title = closing.title,
-                        desktopMode = closing.desktopMode,
-                        groupName = closing.groupName,
-                        sessionStateJson = cachedState
+                        id = tab.id,
+                        url = tab.url,
+                        title = tab.title,
+                        desktopMode = tab.desktopMode,
+                        groupName = tab.groupName,
+                        groupColor = tab.groupColor,
+                        pinned = tab.pinned,
+                        sessionStateJson = cachedStates[tab.id]
                     )
-                ) + s.recentlyClosed).take(20)
-            } else s.recentlyClosed
-            s.copy(tabs = remaining, activeTabId = nextActive, recentlyClosed = closedList)
+                }
+            val closedList = (newlyClosed + s.recentlyClosed).take(20)
+            s.copy(tabs = remaining, activeTabId = nextActive, recentlyClosed = closedList, tabPreviews = updatedPreviews)
         }
         if (_state.value.tabs.isEmpty()) {
             newTab()
@@ -889,6 +988,39 @@ class TabManager(
             _state.value.activeTabId?.let { selectTab(it) }
             persistSession()
         }
+    }
+
+    fun duplicateTab(id: String): String? {
+        val tab = _state.value.tabs.firstOrNull { it.id == id } ?: return null
+        return newTab(
+            url = tab.url,
+            isPrivate = tab.isPrivate,
+            groupName = tab.groupName,
+            groupColor = tab.groupColor,
+            sessionStateJson = savedSessionStates[id],
+            pinned = tab.pinned
+        )
+    }
+
+    fun toggleTabPinned(id: String) {
+        updateTab(id) { it.copy(pinned = !it.pinned) }
+        persistSession()
+    }
+
+    fun clearContextMenu() {
+        _state.update { it.copy(contextMenu = null) }
+    }
+
+    fun reopenClosedTab(saved: SavedTab) {
+        _state.update { it.copy(recentlyClosed = it.recentlyClosed.filterNot { it.id == saved.id }) }
+        newTab(
+            url = saved.url,
+            isPrivate = false,
+            groupName = saved.groupName,
+            groupColor = saved.groupColor,
+            sessionStateJson = saved.sessionStateJson,
+            pinned = saved.pinned
+        )
     }
 
     fun closeSession(session: GeckoSession) {
@@ -902,13 +1034,7 @@ class TabManager(
 
     fun reopenLastClosedTab() {
         val last = _state.value.recentlyClosed.firstOrNull() ?: return
-        _state.update { it.copy(recentlyClosed = it.recentlyClosed.drop(1)) }
-        newTab(
-            url = last.url,
-            isPrivate = false,
-            groupName = last.groupName,
-            sessionStateJson = last.sessionStateJson
-        )
+        reopenClosedTab(last)
     }
 
     fun unloadInactiveTabs() {
@@ -1164,6 +1290,14 @@ class TabManager(
         }
     }
 
+    fun removeHistory(url: String) {
+        _state.update { s ->
+            val updated = s.history.filterNot { it.url == url }
+            storage.saveHistory(updated)
+            s.copy(history = updated)
+        }
+    }
+
     fun clearHistory() {
         storage.saveHistory(emptyList())
         _state.update { it.copy(history = emptyList()) }
@@ -1256,6 +1390,8 @@ class TabManager(
                     isPrivate = false,
                     desktopMode = tab.desktopMode,
                     groupName = tab.groupName,
+                    groupColor = tab.groupColor,
+                    pinned = tab.pinned,
                     lastActiveAtMs = tab.lastActiveAtMs,
                     sessionStateJson = savedSessionStates[tab.id]
                 )
@@ -1281,6 +1417,48 @@ class TabManager(
     }
 
     companion object {
+        internal fun appendTabIfAbsent(tabs: List<TabUiState>, tab: TabUiState): List<TabUiState> =
+            if (tabs.any { it.id == tab.id }) tabs else tabs + tab
+
+        internal fun reorderTabByOffset(tabs: List<TabUiState>, id: String, offset: Int): List<TabUiState> {
+            if (offset == 0) return tabs
+            val tab = tabs.firstOrNull { it.id == id } ?: return tabs
+            val indices = tabs.mapIndexedNotNull { index, item ->
+                if (item.id == id || item.isPrivate == tab.isPrivate) index else null
+            }
+            val position = indices.indexOfFirst { tabs[it].id == id }
+            if (position < 0) return tabs
+            val targetPosition = (position + offset).coerceIn(0, indices.lastIndex)
+            if (targetPosition == position) return tabs
+            val fromIndex = indices[position]
+            val toIndex = indices[targetPosition]
+            val updated = tabs.toMutableList()
+            updated[fromIndex] = tabs[toIndex]
+            updated[toIndex] = tab
+            return updated
+        }
+
+        internal const val MAX_TAB_PREVIEWS = 8
+
+        internal fun setTabPreview(
+            previews: Map<String, Bitmap>,
+            tabId: String,
+            bitmap: Bitmap?
+        ): Map<String, Bitmap> {
+            if (bitmap == null) return previews - tabId
+            val updated = previews.toMutableMap()
+            updated.remove(tabId)
+            updated[tabId] = bitmap
+            while (updated.size > MAX_TAB_PREVIEWS) {
+                val oldest = updated.keys.firstOrNull() ?: break
+                updated.remove(oldest)
+            }
+            return updated
+        }
+
+        internal fun removeTabPreviews(previews: Map<String, Bitmap>, ids: Set<String>): Map<String, Bitmap> =
+            previews - ids
+
         private val INTERNAL_SCHEMES = setOf(
             "http", "https", "about", "data", "blob", "file", "resource", "moz-extension", "javascript", "view-source", "jar"
         )

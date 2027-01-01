@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.FileNotFoundException
 import okhttp3.Credentials
 import okhttp3.Dispatcher
 import okhttp3.Dns
@@ -93,13 +94,21 @@ class DownloadEngine(
     val records: StateFlow<List<DownloadRecord>> = _records.asStateFlow()
     val privateRecords: StateFlow<List<DownloadRecord>> = _privateRecords.asStateFlow()
     @Volatile private var dirty = false
+    @Volatile private var downloadTreeUri: String = ""
+
+    /** Sets the SAF folder used for completed downloads. Empty means the app fallback folder. */
+    fun setDownloadTreeUri(uri: String) {
+        downloadTreeUri = uri.trim()
+    }
+
+    fun usesCustomDownloadFolder(): Boolean = downloadTreeUri.isNotBlank()
 
     init {
         store?.let { s ->
             val engineSettings = s.loadEngineSettings()
             domainRules = engineSettings.domainRules
             alternateSpeedLimitBps = engineSettings.alternateSpeedLimitBps
-            val saved = s.loadRecords().filterNot { it.request.isPrivateTab }
+            val saved = deduplicateRecords(s.loadRecords().filterNot { it.request.isPrivateTab })
             if (saved.isNotEmpty()) {
                 _records.value = saved
                 saved.filter { it.status.isActive }.forEach { rec ->
@@ -119,6 +128,8 @@ class DownloadEngine(
     }
 
     fun allRecords(): List<DownloadRecord> = _records.value + _privateRecords.value
+
+    fun downloadDirectory(): String = defaultDownloadDir.absolutePath
 
     private fun findRecord(id: String): DownloadRecord? =
         _records.value.firstOrNull { it.id == id } ?: _privateRecords.value.firstOrNull { it.id == id }
@@ -175,15 +186,25 @@ class DownloadEngine(
         val effectiveRequest = if (request.resumeSegments.isEmpty() && existingRec != null && existingRec.segments.isNotEmpty()) {
             request.copy(resumeSegments = existingRec.segments)
         } else request
-        val target = if (existingRec != null && existingRec.targetPath.isNotBlank() && !effectiveRequest.targetPath.isNotBlank()) {
-            File(existingRec.targetPath)
-        } else resolveTargetFile(effectiveRequest)
+        val existing = existingRec
+        val keepExistingFile = existing != null &&
+            existing.targetPath.isNotBlank() &&
+            effectiveRequest.targetPath.isBlank()
+        val target = when {
+            existing != null && keepExistingFile && !existing.targetPath.startsWith("content://") -> File(existing.targetPath)
+            downloadTreeUri.isNotBlank() -> stagingTargetFile(id, effectiveRequest)
+            else -> resolveTargetFile(effectiveRequest)
+        }
         val category = effectiveRequest.category.ifBlank { DownloadCategories.categoryForName(target.name) }
+        val recordTargetPath = if (existing != null && keepExistingFile) existing.targetPath else target.absolutePath
 
-        val initialRecord = existingRec?.copy(
+        val initialRecord = existing?.copy(
+            url = effectiveRequest.url,
+            targetPath = recordTargetPath,
+            category = category,
             status = DownloadStatus.QUEUED,
             errorMessage = "",
-            totalBytes = if (effectiveRequest.expectedTotalBytes > 0) effectiveRequest.expectedTotalBytes else existingRec.totalBytes,
+            totalBytes = if (effectiveRequest.expectedTotalBytes > 0) effectiveRequest.expectedTotalBytes else existing.totalBytes,
             request = effectiveRequest
         ) ?: DownloadRecord(
             id = id,
@@ -212,6 +233,56 @@ class DownloadEngine(
     ): String {
         val id = UUID.randomUUID().toString()
         val safeName = DownloadCategories.safeSuggestedFilename(displayName.ifBlank { "download.bin" })
+        val ctx = appContext
+        if (downloadTreeUri.isNotBlank()) {
+            val sourceSize = sourceFile.length()
+            val published = if (ctx != null) {
+                DownloadFolderAccess.publishFile(
+                    ctx,
+                    downloadTreeUri,
+                    sourceFile,
+                    safeName,
+                    FileConflictPolicy.AUTO_RENAME
+                )
+            } else {
+                Result.failure(IllegalStateException(DownloadFolderAccess.FOLDER_UNAVAILABLE_MESSAGE))
+            }
+            if (published.isSuccess) {
+                val doc = published.getOrThrow()
+                sourceFile.delete()
+                val record = DownloadRecord(
+                    id = id,
+                    url = url,
+                    targetPath = doc.uri.toString(),
+                    category = DownloadCategories.categoryForName(doc.displayName),
+                    totalBytes = sourceSize,
+                    completedBytes = sourceSize,
+                    status = DownloadStatus.COMPLETED,
+                    completedAtMs = System.currentTimeMillis(),
+                    mimeType = DownloadCategories.mimeTypeForName(doc.displayName),
+                    request = DownloadRequest(url = url, pageTitle = pageTitle, isPrivateTab = isPrivateTab),
+                    displayName = doc.displayName
+                )
+                upsertRecord(record)
+                return id
+            }
+            val error = published.exceptionOrNull()?.message
+                ?: "Could not save to the selected download folder."
+            val record = DownloadRecord(
+                id = id,
+                url = url,
+                targetPath = sourceFile.absolutePath,
+                category = DownloadCategories.categoryForName(safeName),
+                totalBytes = sourceSize,
+                completedBytes = sourceSize,
+                status = DownloadStatus.FAILED,
+                errorMessage = error,
+                request = DownloadRequest(url = url, pageTitle = pageTitle, isPrivateTab = isPrivateTab),
+                displayName = safeName
+            )
+            upsertRecord(record)
+            return id
+        }
         val target = resolveTargetFileWithConflictPolicy(
             File(defaultDownloadDir, safeName),
             FileConflictPolicy.AUTO_RENAME
@@ -232,6 +303,8 @@ class DownloadEngine(
             totalBytes = finalSize,
             completedBytes = finalSize,
             status = DownloadStatus.COMPLETED,
+            completedAtMs = System.currentTimeMillis(),
+            mimeType = DownloadCategories.mimeTypeForName(safeName),
             request = DownloadRequest(url = url, pageTitle = pageTitle, isPrivateTab = isPrivateTab),
             displayName = safeName
         )
@@ -258,7 +331,13 @@ class DownloadEngine(
         activeJobs.remove(id)?.cancel(CancellationException("Canceled"))
         val rec = findRecord(id)
         if (deletePart && rec != null && !rec.targetPath.startsWith("content://")) {
+            val target = File(rec.targetPath)
             File("${rec.targetPath}.part").delete()
+            if (usesCustomDownloadFolder()) {
+                target.parentFile
+                    ?.takeIf { it.parentFile?.name == ".skink_staging" }
+                    ?.deleteRecursively()
+            }
         }
         updateRecord(id) { it.copy(status = DownloadStatus.CANCELED, speedBytesPerSec = 0.0) }
     }
@@ -281,6 +360,46 @@ class DownloadEngine(
         enqueue(updatedReq)
     }
 
+    /** Renames a completed file and updates its record. Works for SAF URIs and local files. */
+    fun renameRecord(id: String, newName: String): Result<Unit> {
+        val record = findRecord(id)
+            ?: return Result.failure(IllegalStateException("Download not found."))
+        if (record.status.isActive) {
+            return Result.failure(IllegalStateException("Pause or finish the download before renaming it."))
+        }
+        val requested = newName.trim()
+        if (requested.isBlank()) return Result.failure(IllegalStateException("Enter a file name."))
+
+        val currentName = record.displayName.ifBlank {
+            if (record.targetPath.startsWith("content://")) "download.bin" else File(record.targetPath).name
+        }
+        val newTargetPath: String
+        val newDisplayName: String
+        if (record.targetPath.startsWith("content://")) {
+            val ctx = appContext
+                ?: return Result.failure(IllegalStateException("Storage is unavailable."))
+            newTargetPath = DownloadFolderAccess
+                .renameDocument(ctx, record.targetPath, requested, currentName)
+                .getOrElse { return Result.failure(it) }
+            newDisplayName = DownloadFolderAccess.preserveExtension(currentName, requested)
+        } else {
+            val oldFile = File(record.targetPath)
+            if (!oldFile.exists()) return Result.failure(FileNotFoundException("File no longer exists"))
+            val targetName = DownloadFolderAccess.preserveExtension(currentName, requested)
+            val destination = File(oldFile.parentFile, targetName)
+            if (destination.exists() && destination.absolutePath != oldFile.absolutePath) {
+                return Result.failure(IllegalStateException("A file with that name already exists."))
+            }
+            if (destination.absolutePath != oldFile.absolutePath && !oldFile.renameTo(destination)) {
+                return Result.failure(IllegalStateException("Could not rename the file."))
+            }
+            newTargetPath = destination.absolutePath
+            newDisplayName = targetName
+        }
+        updateRecord(id) { it.copy(targetPath = newTargetPath, displayName = newDisplayName) }
+        return Result.success(Unit)
+    }
+
     private fun startTransfer(id: String, request: DownloadRequest, target: File) {
         activeJobs[id]?.cancel()
         val job = scope.launch(Dispatchers.IO) {
@@ -298,16 +417,21 @@ class DownloadEngine(
                         updateRecord(id) { it.copy(status = DownloadStatus.DOWNLOADING, completedBytes = done) }
                     }
                     res.getOrThrow()
+                    val localSize = dashTarget.length()
+                    val completed = finalizeCompletedFile(dashTarget, dashTarget.name, request)
                     updateRecord(id) {
                         it.copy(
                             status = DownloadStatus.COMPLETED,
-                            targetPath = dashTarget.absolutePath,
-                            displayName = dashTarget.name,
-                            completedBytes = dashTarget.length(),
-                            totalBytes = dashTarget.length(),
-                            errorMessage = ""
+                            targetPath = completed.targetPath,
+                            displayName = completed.displayName,
+                            completedBytes = localSize,
+                            totalBytes = localSize,
+                            errorMessage = "",
+                            completedAtMs = System.currentTimeMillis(),
+                            mimeType = DownloadCategories.mimeTypeForName(completed.displayName)
                         )
                     }
+                    launchPostDownloadIntent(request.completionIntentPackage, completed.targetPath, completed.displayName)
                     return@launch
                 }
                 if (request.url.contains(".m3u8", ignoreCase = true)) {
@@ -324,16 +448,21 @@ class DownloadEngine(
                     }
                     hlsJobs.remove(id)
                     res.getOrThrow()
+                    val localSize = hlsTarget.length()
+                    val completed = finalizeCompletedFile(hlsTarget, hlsTarget.name, request)
                     updateRecord(id) {
                         it.copy(
                             status = DownloadStatus.COMPLETED,
-                            targetPath = hlsTarget.absolutePath,
-                            displayName = hlsTarget.name,
-                            completedBytes = hlsTarget.length(),
-                            totalBytes = hlsTarget.length(),
-                            errorMessage = ""
+                            targetPath = completed.targetPath,
+                            displayName = completed.displayName,
+                            completedBytes = localSize,
+                            totalBytes = localSize,
+                            errorMessage = "",
+                            completedAtMs = System.currentTimeMillis(),
+                            mimeType = DownloadCategories.mimeTypeForName(completed.displayName)
                         )
                     }
+                    launchPostDownloadIntent(request.completionIntentPackage, completed.targetPath, completed.displayName)
                     return@launch
                 }
                 if (request.url.startsWith("ftp://", ignoreCase = true)) {
@@ -346,16 +475,21 @@ class DownloadEngine(
                             )
                         }
                     }
+                    val localSize = finalFtp.length()
+                    val completed = finalizeCompletedFile(finalFtp, finalFtp.name, request)
                     updateRecord(id) {
                         it.copy(
                             status = DownloadStatus.COMPLETED,
-                            targetPath = finalFtp.absolutePath,
-                            displayName = finalFtp.name,
-                            completedBytes = finalFtp.length(),
-                            totalBytes = finalFtp.length(),
-                            errorMessage = ""
+                            targetPath = completed.targetPath,
+                            displayName = completed.displayName,
+                            completedBytes = localSize,
+                            totalBytes = localSize,
+                            errorMessage = "",
+                            completedAtMs = System.currentTimeMillis(),
+                            mimeType = DownloadCategories.mimeTypeForName(completed.displayName)
                         )
                     }
+                    launchPostDownloadIntent(request.completionIntentPackage, completed.targetPath, completed.displayName)
                     return@launch
                 }
 
@@ -373,6 +507,7 @@ class DownloadEngine(
                         updateRecord(id) {
                             it.copy(
                                 status = DownloadStatus.CONNECTING,
+                                retryCount = attempt,
                                 errorMessage = "Retry $attempt/${request.maxRetries} in ${(waitMs + 999) / 1000}s"
                             )
                         }
@@ -447,6 +582,13 @@ class DownloadEngine(
             updateRecord(id) {
                 it.copy(request = it.request.copy(entityTag = finalProbe.entityTag, lastModified = finalProbe.lastModified))
             }
+        }
+        updateRecord(id) {
+            it.copy(
+                httpStatusCode = if (finalProbe.statusCode > 0) finalProbe.statusCode else it.httpStatusCode,
+                mimeType = finalProbe.mimeType.ifBlank { it.mimeType },
+                serverFileName = finalProbe.serverFileName.ifBlank { it.serverFileName }
+            )
         }
         if (totalBytes > 0) {
             checkDiskSpace(initialTarget.parentFile ?: defaultDownloadDir, totalBytes)
@@ -595,60 +737,120 @@ class DownloadEngine(
             planners.remove(id)
         }
 
+        var actualChecksum = ""
         if (request.expectedChecksum.isNotBlank()) {
             val actual = computeChecksum(partFile, request.checksumAlgorithm)
+            actualChecksum = actual
             if (!actual.equals(request.expectedChecksum.trim(), ignoreCase = true)) {
                 error("Checksum mismatch (${request.checksumAlgorithm}): expected ${request.expectedChecksum}, got $actual")
             }
         }
 
-        val semanticTarget = if (request.enableSemanticNaming) {
+        val desiredName = if (request.enableSemanticNaming) {
             runCatching {
                 val header = ByteArray(FileNaming.MAGIC_HEADER_SIZE)
                 val read = partFile.inputStream().use { it.read(header) }
                 val magic = if (read > 0) header.copyOf(read) else header
-                val resolvedName = FileNaming.resolveSemanticFilename(initialTarget.name, request.pageTitle, magic)
-                if (resolvedName.isBlank()) initialTarget else File(initialTarget.parentFile, resolvedName)
-            }.getOrDefault(initialTarget)
-        } else initialTarget
-        val finalTarget = resolveTargetFileWithConflictPolicy(semanticTarget, request.fileConflictPolicy)
-        if (!partFile.renameTo(finalTarget)) {
-            partFile.copyTo(finalTarget, overwrite = true)
-            partFile.delete()
-        }
-        val finalName = finalTarget.name
-        val finalSize = finalTarget.length()
-        val publishedUri = publishToMediaStoreIfNeeded(finalTarget)
-        if (publishedUri != null) finalTarget.delete()
+                FileNaming.resolveSemanticFilename(initialTarget.name, request.pageTitle, magic)
+            }.getOrDefault(initialTarget.name).ifBlank { initialTarget.name }
+        } else initialTarget.name
+        val finalSize = partFile.length()
+        val completed = finalizeCompletedFile(
+            partFile,
+            DownloadCategories.safeSuggestedFilename(desiredName),
+            request
+        )
         updateRecord(id) {
             it.copy(
                 status = DownloadStatus.COMPLETED,
-                targetPath = publishedUri ?: finalTarget.absolutePath,
-                displayName = finalName,
+                targetPath = completed.targetPath,
+                displayName = completed.displayName,
                 completedBytes = finalSize,
                 totalBytes = finalSize,
                 speedBytesPerSec = 0.0,
-                errorMessage = ""
+                errorMessage = "",
+                completedAtMs = System.currentTimeMillis(),
+                actualChecksum = actualChecksum,
+                mimeType = it.mimeType.ifBlank { finalProbe.mimeType },
+                httpStatusCode = if (finalProbe.statusCode > 0) finalProbe.statusCode else it.httpStatusCode
             )
         }
-        launchPostDownloadIntent(request.completionIntentPackage, finalTarget, publishedUri)
+        launchPostDownloadIntent(request.completionIntentPackage, completed.targetPath, completed.displayName)
     }
 
-    private fun launchPostDownloadIntent(packageName: String, finalFile: File, publishedUri: String?) {
+    private data class CompletedTarget(val targetPath: String, val displayName: String)
+
+    /**
+     * Finalizes a completed local file. With a SAF folder selected, the file is
+     * streamed to the selected directory and the local staging file is deleted.
+     * Without SAF, the existing app-folder and MediaStore path is kept.
+     */
+    private fun finalizeCompletedFile(
+        sourceFile: File,
+        desiredName: String,
+        request: DownloadRequest
+    ): CompletedTarget {
+        val ctx = appContext
+        val safeDesired = DownloadCategories.safeSuggestedFilename(desiredName.ifBlank { sourceFile.name })
+        if (downloadTreeUri.isNotBlank()) {
+            if (ctx == null) error(DownloadFolderAccess.FOLDER_UNAVAILABLE_MESSAGE)
+            val published = DownloadFolderAccess.publishFile(
+                ctx,
+                downloadTreeUri,
+                sourceFile,
+                safeDesired,
+                request.fileConflictPolicy
+            ).getOrElse { throw it }
+            sourceFile.delete()
+            cleanupStagingDir(sourceFile)
+            return CompletedTarget(published.uri.toString(), published.displayName)
+        }
+        val desiredFile = File(sourceFile.parentFile ?: defaultDownloadDir, safeDesired)
+        val finalTarget = resolveTargetFileWithConflictPolicy(desiredFile, request.fileConflictPolicy)
+        if (sourceFile.canonicalPath != finalTarget.canonicalPath) {
+            if (!sourceFile.renameTo(finalTarget)) {
+                sourceFile.copyTo(finalTarget, overwrite = true)
+                sourceFile.delete()
+            }
+        }
+        val publishedUri = publishToMediaStoreIfNeeded(finalTarget)
+        if (publishedUri != null) finalTarget.delete()
+        return CompletedTarget(publishedUri ?: finalTarget.absolutePath, finalTarget.name)
+    }
+
+    private fun launchPostDownloadIntent(packageName: String, targetPath: String, displayName: String) {
         val pkg = packageName.trim()
         val ctx = appContext ?: return
         if (pkg.isEmpty()) return
         runCatching {
             val uri = when {
-                publishedUri != null -> android.net.Uri.parse(publishedUri)
-                else -> androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", finalFile)
+                targetPath.startsWith("content://") -> android.net.Uri.parse(targetPath)
+                else -> DownloadFileActions.contentUriForPath(ctx, targetPath).getOrNull() ?: return@runCatching
             }
             val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, DownloadCategories.mimeTypeForName(finalFile.name))
+                setDataAndType(uri, DownloadCategories.mimeTypeForName(displayName.ifBlank { File(targetPath).name }))
                 setPackage(pkg)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             ctx.startActivity(intent)
+        }
+    }
+
+    private fun stagingTargetFile(id: String, request: DownloadRequest): File {
+        val leafHint = if (request.targetPath.isNotBlank() && !request.targetPath.startsWith("content://")) {
+            File(request.targetPath).name
+        } else {
+            request.url.substringAfterLast('/').substringBefore('?').ifBlank { "download.bin" }
+        }
+        val leaf = DownloadCategories.safeSuggestedFilename(leafHint)
+        val dir = File(defaultDownloadDir, ".skink_staging/$id").apply { mkdirs() }
+        return File(dir, leaf)
+    }
+
+    private fun cleanupStagingDir(file: File) {
+        val parent = file.parentFile ?: return
+        if (parent.parentFile?.name == ".skink_staging" && parent.list().isNullOrEmpty()) {
+            parent.delete()
         }
     }
 
@@ -659,7 +861,7 @@ class DownloadEngine(
 
     private fun deleteTargetPath(path: String) {
         if (path.startsWith("content://")) {
-            runCatching { appContext?.contentResolver?.delete(android.net.Uri.parse(path), null, null) }
+            appContext?.let { DownloadFolderAccess.deleteDocument(it, path) }
         } else {
             File(path).delete()
         }
@@ -670,7 +872,10 @@ class DownloadEngine(
         val rangeSupported: Boolean = false,
         val entityTag: String = "",
         val lastModified: String = "",
-        val expiredOrInterstitial: Boolean = false
+        val expiredOrInterstitial: Boolean = false,
+        val statusCode: Int = 0,
+        val mimeType: String = "",
+        val serverFileName: String = ""
     )
 
     private fun probeRemote(client: OkHttpClient, url: String, headers: Map<String, String>, reqSpec: DownloadRequest): ProbeResult {
@@ -692,7 +897,10 @@ class DownloadEngine(
                         totalBytes = len,
                         rangeSupported = true,
                         entityTag = resp.header("ETag").orEmpty(),
-                        lastModified = resp.header("Last-Modified").orEmpty()
+                        lastModified = resp.header("Last-Modified").orEmpty(),
+                        statusCode = resp.code,
+                        mimeType = resp.header("Content-Type").orEmpty().substringBefore(';').trim(),
+                        serverFileName = FileNaming.contentDispositionFilename(resp.header("Content-Disposition").orEmpty())
                     )
                 }
             }
@@ -713,7 +921,10 @@ class DownloadEngine(
                     totalBytes = if (totalFromRange > 0) totalFromRange else cl,
                     rangeSupported = resp.code == 206,
                     entityTag = resp.header("ETag").orEmpty(),
-                    lastModified = resp.header("Last-Modified").orEmpty()
+                    lastModified = resp.header("Last-Modified").orEmpty(),
+                    statusCode = resp.code,
+                    mimeType = ct.substringBefore(';').trim(),
+                    serverFileName = FileNaming.contentDispositionFilename(resp.header("Content-Disposition").orEmpty())
                 )
             }
         }.getOrDefault(ProbeResult())
@@ -899,11 +1110,8 @@ class DownloadEngine(
 
     private fun upsertRecord(record: DownloadRecord) {
         val target = if (record.request.isPrivateTab) _privateRecords else _records
-        target.update { list ->
-            val idx = list.indexOfFirst { it.id == record.id }
-            if (idx >= 0) list.toMutableList().apply { set(idx, record) }
-            else listOf(record) + list
-        }
+        target.update { list -> list.upsertUnique(record) }
+        assertUniqueIds(_records.value, _privateRecords.value)
         dirty = true
         if (record.request.isPrivateTab) return
         flushRecords()
@@ -911,15 +1119,39 @@ class DownloadEngine(
 
     private fun updateRecord(id: String, transform: (DownloadRecord) -> DownloadRecord) {
         val before = findRecord(id)
-        fun apply(list: List<DownloadRecord>) = list.map {
-            if (it.id == id) transform(it).copy(updatedAtMs = System.currentTimeMillis()) else it
+        fun apply(list: List<DownloadRecord>): List<DownloadRecord> {
+            val current = list.firstOrNull { it.id == id } ?: return list
+            val updated = transform(current).copy(updatedAtMs = System.currentTimeMillis())
+            return list.upsertUnique(updated)
         }
         _records.update { apply(it) }
         _privateRecords.update { apply(it) }
+        assertUniqueIds(_records.value, _privateRecords.value)
         dirty = true
         val after = findRecord(id)
         if (after != null && (after.status != before?.status || after.errorMessage != before?.errorMessage)) {
             flushRecords()
+        }
+    }
+
+    private fun List<DownloadRecord>.upsertUnique(record: DownloadRecord): List<DownloadRecord> {
+        val existingIndex = indexOfFirst { it.id == record.id }
+        val cleaned = filterNot { it.id == record.id }
+        if (existingIndex < 0) return listOf(record) + cleaned
+        return cleaned.toMutableList().apply {
+            add(existingIndex.coerceIn(0, size), record)
+        }
+    }
+
+    private fun assertUniqueIds(vararg lists: List<DownloadRecord>) {
+        if (!org.skink.browser.BuildConfig.DEBUG) return
+        val seen = HashSet<String>()
+        for (list in lists) {
+            for (record in list) {
+                check(record.id.isNotBlank() && seen.add(record.id)) {
+                    "Duplicate or blank download record id: ${record.id}"
+                }
+            }
         }
     }
 

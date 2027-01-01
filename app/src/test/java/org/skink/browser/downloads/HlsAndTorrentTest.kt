@@ -6,6 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.skink.browser.downloads.sites.SiteAdapterRegistry
 import org.skink.browser.torrent.TorrentPathValidator
+import org.skink.browser.torrent.TorrentItemState
 import org.skink.browser.torrent.TorrentPolicySettings
 
 class HlsAndTorrentTest {
@@ -46,5 +47,19 @@ class HlsAndTorrentTest {
         assertTrue(defaults.askBeforeAdding)
         assertTrue(defaults.uploadOnlyOnUnmetered)
         assertEquals(1.0f, defaults.stopSeedingAtRatio)
+        assertEquals("", defaults.moveCompletedToDir)
+    }
+
+    @Test
+    fun torrentItemState_defaultsExposeStreamingAndMoveFields() {
+        val item = TorrentItemState(
+            id = "id",
+            infoHash = "hash",
+            name = "name",
+            saveDir = "/tmp"
+        )
+        assertFalse(item.streaming)
+        assertEquals("", item.moveCompletedToDir)
+        assertFalse(item.movedOnComplete)
     }
 }

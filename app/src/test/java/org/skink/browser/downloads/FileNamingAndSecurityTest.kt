@@ -39,6 +39,20 @@ class FileNamingAndSecurityTest {
     }
 
     @Test
+    fun contentDisposition_extractsServerFileNameSafely() {
+        assertEquals(
+            "report final.pdf",
+            FileNaming.contentDispositionFilename("attachment; filename=\"report final.pdf\"")
+        )
+        assertEquals(
+            "holiday photo.jpg",
+            FileNaming.contentDispositionFilename("attachment; filename*=UTF-8''holiday%20photo.jpg")
+        )
+        assertEquals("", FileNaming.contentDispositionFilename("inline"))
+        assertEquals("notes.txt", FileNaming.contentDispositionFilename("attachment; filename=../../notes.txt"))
+    }
+
+    @Test
     fun domainRules_matchSubdomainsBySpecificity() {
         val rules = listOf(
             DomainRule("example.com", includeSubdomains = true, maxSegments = 4),

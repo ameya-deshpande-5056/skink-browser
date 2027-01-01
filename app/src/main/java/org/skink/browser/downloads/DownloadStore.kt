@@ -40,11 +40,17 @@ class DownloadStore(context: Context) {
     }
 
     @Synchronized
-    fun loadRecords(): List<DownloadRecord> = readOrDefault(recordsFile, emptyList())
+    fun loadRecords(): List<DownloadRecord> {
+        val raw = readOrDefault<List<DownloadRecord>>(recordsFile, emptyList())
+        return deduplicateRecords(raw.filterNot { it.request.isPrivateTab })
+    }
 
     @Synchronized
     fun saveRecords(records: List<DownloadRecord>) {
-        writeAtomic(recordsFile, records.filterNot { it.request.isPrivateTab })
+        writeAtomic(
+            recordsFile,
+            deduplicateRecords(records.filterNot { it.request.isPrivateTab })
+        )
     }
 
     @Synchronized
@@ -76,4 +82,21 @@ class DownloadStore(context: Context) {
             tmp.delete()
         }
     }
+}
+
+/**
+ * Enforces the record-id uniqueness contract of the JSON store. Older builds or
+ * interrupted writes could leave two entries with the same id; keep the newest
+ * updated copy at the first position and drop blank ids.
+ */
+internal fun deduplicateRecords(records: List<DownloadRecord>): List<DownloadRecord> {
+    val byId = LinkedHashMap<String, DownloadRecord>()
+    for (record in records) {
+        if (record.id.isBlank()) continue
+        val previous = byId[record.id]
+        if (previous == null || record.updatedAtMs > previous.updatedAtMs) {
+            byId[record.id] = record
+        }
+    }
+    return byId.values.toList()
 }

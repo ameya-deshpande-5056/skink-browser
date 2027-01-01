@@ -34,6 +34,9 @@ import kotlinx.coroutines.launch
 import org.skink.browser.browser.TabManager
 import org.skink.browser.data.BrowserStorage
 import org.skink.browser.downloads.DownloadEngine
+import org.skink.browser.downloads.DownloadFolderAccess
+import org.skink.browser.downloads.DownloadFolderPromptReason
+import org.skink.browser.downloads.DownloadRequest
 import org.skink.browser.downloads.DownloadScheduler
 import org.skink.browser.downloads.DownloadService
 import org.skink.browser.downloads.DownloadStore
@@ -42,7 +45,9 @@ import org.skink.browser.features.KeystoreVault
 import org.skink.browser.features.ReadAloudController
 import org.skink.browser.features.SkinkWidgetProvider
 import org.skink.browser.torrent.TorrentEngine
+import org.skink.browser.torrent.TorrentPolicySettings
 import org.skink.browser.ui.BrowserScreen
+import org.skink.browser.ui.screens.DownloadFolderPromptDialog
 import org.skink.browser.ui.screens.OnboardingScreen
 import org.skink.browser.ui.screens.TorrentFileSelectionDialog
 import org.skink.browser.ui.theme.SkinkTheme
@@ -68,6 +73,12 @@ class MainActivity : FragmentActivity() {
     private var pendingTorrentCallback: ((Uri?) -> Unit)? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var downloadServiceRunning = false
+    private var pendingDownloadFolderAction: (() -> Unit)? = null
+    private var folderPickerOpenedFromPrompt = false
+    private var lastNotifiedLostTreeUri: String? = null
+    private var showDownloadFolderPrompt by mutableStateOf(false)
+    private var downloadFolderPromptReason by mutableStateOf(DownloadFolderPromptReason.FIRST_DOWNLOAD)
+    private var folderAccessVersion by mutableStateOf(0)
 
     private val singleFileLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         pendingFileCallback?.invoke(uri?.let { arrayOf(it) })
@@ -101,6 +112,44 @@ class MainActivity : FragmentActivity() {
         pendingPermCallback = null
     }
 
+    private val downloadFolderPickerLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            if (uri == null) {
+                if (folderPickerOpenedFromPrompt) showDownloadFolderPrompt = true
+                folderPickerOpenedFromPrompt = false
+                tabManager.showToast("No folder selected")
+                return@registerForActivityResult
+            }
+            val persisted = DownloadFolderAccess.takePersistablePermission(this, uri)
+            if (persisted.isSuccess) {
+                val previous = tabManager.state.value.settings.downloadTreeUri
+                if (previous.isNotBlank() && previous != uri.toString()) {
+                    DownloadFolderAccess.releasePersistablePermission(this, previous)
+                }
+                val label = DownloadFolderAccess.displayName(this, uri)
+                tabManager.updateSettings {
+                    it.copy(
+                        downloadTreeUri = uri.toString(),
+                        downloadFolderLabel = label,
+                        downloadFolderPrompted = true
+                    )
+                }
+                downloadEngine.setDownloadTreeUri(uri.toString())
+                lastNotifiedLostTreeUri = null
+                folderAccessVersion++
+                folderPickerOpenedFromPrompt = false
+                showDownloadFolderPrompt = false
+                val action = pendingDownloadFolderAction
+                pendingDownloadFolderAction = null
+                action?.invoke()
+            } else {
+                tabManager.showToast(
+                    persisted.exceptionOrNull()?.message ?: DownloadFolderAccess.PICKER_FAILED_MESSAGE
+                )
+                if (folderPickerOpenedFromPrompt) showDownloadFolderPrompt = true
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -126,6 +175,17 @@ class MainActivity : FragmentActivity() {
         )
         downloadScheduler = DownloadScheduler(downloadEngine, downloadStore, applicationContext)
         torrentEngine = TorrentEngine(dlDir, appScope)
+        val startupSettings = storage.loadSettings()
+        downloadEngine.setDownloadTreeUri(startupSettings.downloadTreeUri)
+        torrentEngine.updatePolicy(
+            TorrentPolicySettings(
+                askBeforeAdding = startupSettings.askBeforeAddingTorrent,
+                uploadOnlyOnUnmetered = startupSettings.torrentUploadOnlyOnUnmetered,
+                stopSeedingAtRatio = startupSettings.torrentStopSeedingRatio,
+                maxConnections = startupSettings.torrentMaxConnections,
+                cacheSizeBlocks = torrentEngine.policy.cacheSizeBlocks
+            )
+        )
 
         val cm = getSystemService(ConnectivityManager::class.java)
         val callback = object : ConnectivityManager.NetworkCallback() {
@@ -173,19 +233,23 @@ class MainActivity : FragmentActivity() {
             scope = lifecycleScope,
             onInstallXpiUrl = { uri -> extMgr?.installFromUri(uri) },
             onExternalDownload = { req ->
-                downloadScheduler.schedule(req)
-                runOnUiThread {
-                    Toast.makeText(this@MainActivity, "Download started", Toast.LENGTH_SHORT).show()
+                scheduleWithDownloadFolder {
+                    downloadScheduler.schedule(req)
+                    runOnUiThread {
+                        Toast.makeText(this@MainActivity, "Download queued", Toast.LENGTH_SHORT).show()
+                    }
                 }
             },
             onExternalBlob = { blob ->
-                downloadEngine.importLocalFile(
-                    sourceFile = blob.file,
-                    displayName = blob.fileName,
-                    url = blob.url,
-                    pageTitle = blob.pageTitle,
-                    isPrivateTab = blob.isPrivateTab
-                )
+                scheduleWithDownloadFolder {
+                    downloadEngine.importLocalFile(
+                        sourceFile = blob.file,
+                        displayName = blob.fileName,
+                        url = blob.url,
+                        pageTitle = blob.pageTitle,
+                        isPrivateTab = blob.isPrivateTab
+                    )
+                }
             },
             onExternalMagnet = { magnet, isPrivate ->
                 if (!isPrivate && !torrentEngine.policy.askBeforeAdding) {
@@ -254,7 +318,24 @@ class MainActivity : FragmentActivity() {
             val inPrivateTab = activeTab?.isPrivate == true
             val dlRecords = if (inPrivateTab) privateDlRecords else publicDlRecords
             val torrents = allTorrents.filter { it.isPrivateTab == inPrivateTab }
-            var pendingTorrent by remember { mutableStateOf<Pair<File, List<org.skink.browser.torrent.TorrentFileEntry>>?>(null) }
+            var pendingTorrent by remember { mutableStateOf<Pair<File, List<org.skink.browser.torrent.TorrentFileEntry>>?>(null)}
+            val downloadLocation = remember(
+                uiState.settings.downloadTreeUri,
+                uiState.settings.downloadFolderLabel,
+                folderAccessVersion
+            ) {
+                DownloadFolderAccess.locationInfo(
+                    this@MainActivity,
+                    uiState.settings.downloadTreeUri,
+                    uiState.settings.downloadFolderLabel,
+                    downloadEngine.downloadDirectory()
+                )
+            }
+
+            LaunchedEffect(uiState.settings.downloadTreeUri) {
+                downloadEngine.setDownloadTreeUri(uiState.settings.downloadTreeUri)
+                folderAccessVersion++
+            }
 
             LaunchedEffect(inPrivateTab, uiState.settings.blockScreenshotsInPrivate) {
                 if (inPrivateTab && uiState.settings.blockScreenshotsInPrivate) {
@@ -273,7 +354,8 @@ class MainActivity : FragmentActivity() {
 
             SkinkTheme(
                 darkModeOption = uiState.settings.darkMode,
-                isPrivateTab = activeTab?.isPrivate == true
+                isPrivateTab = activeTab?.isPrivate == true,
+                allowDynamicColor = uiState.settings.allowDynamicColor
             ) {
                 if (!uiState.settings.onboardingCompleted) {
                     OnboardingScreen(
@@ -328,7 +410,11 @@ class MainActivity : FragmentActivity() {
                         },
                         onRequestPrivateUnlock = { onUnlocked ->
                             promptBiometricUnlock(onUnlocked)
-                        }
+                        },
+                        onRequestDownload = { req -> scheduleWithDownloadFolder { downloadScheduler.schedule(req) } },
+                        downloadLocation = downloadLocation,
+                        onChangeDownloadFolder = { chooseDownloadFolderFromSettings() },
+                        onUseAppDownloadFolder = { applyAppDownloadFolder() }
                     )
                     pendingTorrent?.let { (file, files) ->
                         TorrentFileSelectionDialog(
@@ -349,6 +435,15 @@ class MainActivity : FragmentActivity() {
                             }
                         )
                     }
+                }
+                if (showDownloadFolderPrompt) {
+                    DownloadFolderPromptDialog(
+                        reason = downloadFolderPromptReason,
+                        folderLabel = uiState.settings.downloadFolderLabel,
+                        onChooseFolder = { chooseDownloadFolderFromPrompt() },
+                        onUseAppFolder = { applyAppDownloadFolder() },
+                        onDismiss = { cancelDownloadFolderPrompt() }
+                    )
                 }
             }
         }
@@ -378,9 +473,98 @@ class MainActivity : FragmentActivity() {
         handleIncomingIntent(intent)
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (!::tabManager.isInitialized) return
+        val settings = tabManager.state.value.settings
+        val tree = settings.downloadTreeUri
+        folderAccessVersion++
+        if (tree.isNotBlank() && !DownloadFolderAccess.isTreeUsable(this, tree)) {
+            if (lastNotifiedLostTreeUri != tree && !showDownloadFolderPrompt) {
+                lastNotifiedLostTreeUri = tree
+                downloadFolderPromptReason = DownloadFolderPromptReason.ACCESS_LOST
+                showDownloadFolderPrompt = true
+            }
+        } else {
+            lastNotifiedLostTreeUri = null
+        }
+    }
+
     override fun onStop() {
         super.onStop()
         tabManager.persistSession()
+    }
+
+    private fun scheduleWithDownloadFolder(action: () -> Unit) {
+        val settings = tabManager.state.value.settings
+        val tree = settings.downloadTreeUri
+        val location = DownloadFolderAccess.locationInfo(
+            this,
+            tree,
+            settings.downloadFolderLabel,
+            downloadEngine.downloadDirectory()
+        )
+        when {
+            location.status == DownloadFolderAccess.AccessStatus.SAF_READY -> action()
+            tree.isNotBlank() -> {
+                pendingDownloadFolderAction = action
+                downloadFolderPromptReason = DownloadFolderPromptReason.ACCESS_LOST
+                showDownloadFolderPrompt = true
+            }
+            !settings.downloadFolderPrompted -> {
+                pendingDownloadFolderAction = action
+                downloadFolderPromptReason = DownloadFolderPromptReason.FIRST_DOWNLOAD
+                showDownloadFolderPrompt = true
+            }
+            else -> action()
+        }
+    }
+
+    private fun chooseDownloadFolderFromPrompt() {
+        showDownloadFolderPrompt = false
+        folderPickerOpenedFromPrompt = true
+        launchDownloadFolderPicker()
+    }
+
+    private fun chooseDownloadFolderFromSettings() {
+        folderPickerOpenedFromPrompt = false
+        launchDownloadFolderPicker()
+    }
+
+    private fun launchDownloadFolderPicker() {
+        runCatching { downloadFolderPickerLauncher.launch(null) }.onFailure {
+            if (folderPickerOpenedFromPrompt) showDownloadFolderPrompt = true
+            folderPickerOpenedFromPrompt = false
+            tabManager.showToast("Folder picker is not available")
+        }
+    }
+
+    private fun applyAppDownloadFolder() {
+        val previous = tabManager.state.value.settings.downloadTreeUri
+        if (previous.isNotBlank()) {
+            DownloadFolderAccess.releasePersistablePermission(this, previous)
+        }
+        tabManager.updateSettings {
+            it.copy(
+                downloadTreeUri = "",
+                downloadFolderLabel = "",
+                downloadFolderPrompted = true
+            )
+        }
+        downloadEngine.setDownloadTreeUri("")
+        lastNotifiedLostTreeUri = null
+        folderAccessVersion++
+        showDownloadFolderPrompt = false
+        folderPickerOpenedFromPrompt = false
+        val action = pendingDownloadFolderAction
+        pendingDownloadFolderAction = null
+        action?.invoke()
+    }
+
+    private fun cancelDownloadFolderPrompt() {
+        showDownloadFolderPrompt = false
+        folderPickerOpenedFromPrompt = false
+        pendingDownloadFolderAction = null
     }
 
     override fun onDestroy() {

@@ -1,16 +1,29 @@
 package org.skink.browser.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.os.StatFs
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -19,29 +32,44 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,26 +78,81 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.core.content.FileProvider
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import org.skink.browser.downloads.DownloadCategories
+import org.skink.browser.BuildConfig
+import org.skink.browser.downloads.DownloadFileActions
+import org.skink.browser.downloads.DownloadFolderAccess
+import org.skink.browser.downloads.DownloadListKeys
 import org.skink.browser.downloads.DownloadRecord
 import org.skink.browser.downloads.DownloadRequest
 import org.skink.browser.downloads.DownloadStatus
-import org.skink.browser.downloads.FileConflictPolicy
+import org.skink.browser.downloads.MeteredNetworkPolicy
+import org.skink.browser.torrent.TorrentFilePriority
 import org.skink.browser.torrent.TorrentItemState
+import org.skink.browser.torrent.TorrentPolicySettings
+import org.skink.browser.ui.adaptive.SkinkWindowInfo
+import org.skink.browser.ui.adaptive.rememberSkinkWindowInfo
+import org.skink.browser.ui.components.SkinkChoiceChips
+import org.skink.browser.ui.components.SkinkDownloadStatusBadge
 import org.skink.browser.ui.components.SkinkFullScreenScaffold
+import org.skink.browser.ui.components.SkinkNumberStepper
+import org.skink.browser.ui.components.SkinkProgressBar
+import org.skink.browser.ui.components.SkinkSectionDivider
 import org.skink.browser.ui.components.SkinkSectionHeader
 import org.skink.browser.ui.components.SkinkStateView
+import org.skink.browser.ui.components.SkinkStatItem
+import org.skink.browser.ui.components.SkinkStatusBadge
 import org.skink.browser.ui.components.SkinkTouchIconButton
 import org.skink.browser.ui.components.UiStateKind
+import org.skink.browser.ui.components.downloadCategoryIcon
+import org.skink.browser.ui.components.downloadStatusColor
+import org.skink.browser.ui.components.formatBytes
+import org.skink.browser.ui.components.formatEta
+import org.skink.browser.ui.components.formatPercent
+import org.skink.browser.ui.components.formatSpeed
+import org.skink.browser.ui.components.hostOf
 import org.skink.browser.ui.components.humanReadableError
+import org.skink.browser.ui.theme.SkinkShapes
+import org.skink.browser.ui.theme.SkinkSizes
 import org.skink.browser.ui.theme.SkinkSpacing
 import org.skink.browser.ui.theme.SkinkThemeTokens
 import java.io.File
+import java.util.Locale
+import kotlin.math.max
 
-@OptIn(ExperimentalFoundationApi::class)
+private enum class DownloadFilter(val label: String) {
+    ALL("All"),
+    ACTIVE("Active"),
+    QUEUED("Queued"),
+    COMPLETED("Completed"),
+    FAILED("Failed"),
+    PAUSED("Paused"),
+    TORRENTS("Torrents")
+}
+
+private enum class DownloadSort(val label: String) {
+    DATE("Newest"),
+    NAME("Name"),
+    SIZE("Size"),
+    PROGRESS("Progress"),
+    SPEED("Speed")
+}
+
+private val FILE_CATEGORIES = listOf("Video", "Music", "Documents", "Images", "Compressed", "Programs", "General")
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun DownloadsScreen(
     records: List<DownloadRecord>,
@@ -78,7 +161,7 @@ fun DownloadsScreen(
     askBeforeAddingTorrent: Boolean,
     onBack: () -> Unit,
     onAddDownload: (DownloadRequest) -> Unit,
-    onAddMagnet: (uri: String, sequential: Boolean) -> Unit,
+    onAddMagnet: (uri: String, sequential: Boolean, streaming: Boolean) -> Unit,
     onPickTorrentFile: () -> Unit,
     onPauseDownload: (String) -> Unit,
     onResumeDownload: (DownloadRecord) -> Unit,
@@ -87,6 +170,9 @@ fun DownloadsScreen(
     onPauseTorrent: (String) -> Unit,
     onResumeTorrent: (String) -> Unit,
     onRecheckTorrent: (String) -> Unit,
+    onReannounceTorrent: (String) -> Unit = {},
+    onSetTorrentSpeedLimits: ((String, Long, Long) -> Unit)? = null,
+    onSetTorrentFilePriority: ((String, Int, TorrentFilePriority) -> Unit)? = null,
     onRemoveTorrent: (id: String, deleteFiles: Boolean) -> Unit,
     onOpenSourcePage: (String) -> Unit,
     alternateSpeedLimitBps: Long = 0L,
@@ -95,375 +181,699 @@ fun DownloadsScreen(
     getQueueConcurrency: (String) -> Int = { 0 },
     isQueueEnabled: (String) -> Boolean = { true },
     onSetQueueConcurrency: (String, Int) -> Unit = { _, _ -> },
-    onSetQueueEnabled: (String, Boolean) -> Unit = { _, _ -> }
+    onSetQueueEnabled: (String, Boolean) -> Unit = { _, _ -> },
+    showBack: Boolean = true,
+    onUpdateDownload: ((DownloadRecord, DownloadRequest) -> Unit)? = null,
+    onRenameDownload: ((String, String) -> Result<Unit>)? = null,
+    downloadLocation: DownloadFolderAccess.LocationInfo? = null,
+    onChangeDownloadFolder: (() -> Unit)? = null,
+    onUseAppDownloadFolder: (() -> Unit)? = null,
+    meteredPolicy: MeteredNetworkPolicy = MeteredNetworkPolicy.ALLOW,
+    onSetMeteredPolicy: (MeteredNetworkPolicy) -> Unit = {},
+    torrentPolicy: TorrentPolicySettings = TorrentPolicySettings(),
+    onUpdateTorrentPolicy: (TorrentPolicySettings) -> Unit = {},
+    downloadDirPath: String = "",
+    onMoveTorrent: ((String, File) -> Result<Unit>)? = null
 ) {
     val context = LocalContext.current
+    val windowInfo = rememberSkinkWindowInfo()
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    var pendingMoveTorrentId by remember { mutableStateOf<String?>(null) }
+    val moveFolderLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        val id = pendingMoveTorrentId
+        pendingMoveTorrentId = null
+        if (uri == null || id == null) return@rememberLauncherForActivityResult
+        // Take persistable permission when the provider offers it; failures are not fatal because
+        // torrent storage only needs the local path that libtorrent uses.
+        runCatching { DownloadFolderAccess.takePersistablePermission(context, uri) }
+        val converted = DownloadFolderAccess.treeUriToDirectory(context, uri.toString())
+        val target = converted ?: run {
+            // SAF fallback: providers that cannot be mapped to a local path cannot host torrent
+            // storage. Fall back to the app download folder and tell the user.
+            val fallback = downloadDirPath.takeIf { it.isNotBlank() }?.let { java.io.File(it) }
+                ?: context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS)
+                ?: context.filesDir
+            scope.launch {
+                snackbarHostState.showSnackbar(
+                    "The selected folder is not available as a local path. Moved torrent storage to the app download folder."
+                )
+            }
+            fallback
+        }
+        target.mkdirs()
+        val result = onMoveTorrent?.invoke(id, target)
+        scope.launch {
+            if (result == null) return@launch
+            result.onSuccess {
+                snackbarHostState.showSnackbar("Moved torrent storage to ${target.absolutePath}")
+            }.onFailure { error ->
+                snackbarHostState.showSnackbar(error.message ?: "Could not move torrent storage.")
+            }
+        }
+    }
 
-    var searchQuery by remember { mutableStateOf("") }
-    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var showAddScreen by remember { mutableStateOf(false) }
-    var showAdvancedAdd by remember { mutableStateOf(false) }
-    var pendingMagnetConfirm by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
-    var pendingDeleteConfirm by remember { mutableStateOf<List<String>?>(null) }
-    var showQueueDialog by remember { mutableStateOf(false) }
+    var filter by remember { mutableStateOf(DownloadFilter.ALL) }
+    var query by remember { mutableStateOf("") }
+    var sort by remember { mutableStateOf(DownloadSort.DATE) }
+    var sortAscending by remember { mutableStateOf(false) }
+    var fileCategory by remember { mutableStateOf<String?>(null) }
+    var selectedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var detailKey by remember { mutableStateOf<String?>(null) }
+    var showAddDialog by remember { mutableStateOf(false) }
+    var showQueueScreen by remember { mutableStateOf(false) }
+    var showTorrentConfig by remember { mutableStateOf(false) }
     var showSpeedDialog by remember { mutableStateOf(false) }
+    var showSortMenu by remember { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
+    var pendingMagnetConfirm by remember { mutableStateOf<Pair<String, Pair<Boolean, Boolean>>?>(null) }
+    var pendingDeleteConfirm by remember { mutableStateOf<Set<String>?>(null) }
+    var pendingDeleteDownload by remember { mutableStateOf<DownloadRecord?>(null) }
+    var pendingTorrentRemove by remember { mutableStateOf<TorrentItemState?>(null) }
     var speedLimitInput by remember { mutableStateOf("") }
-    var queueEdits by remember { mutableStateOf<Map<String, Pair<Int, Boolean>>>(emptyMap()) }
+    var renameTarget by remember { mutableStateOf<DownloadRecord?>(null) }
+    var renameInput by remember { mutableStateOf("") }
 
-    val selectionMode = selectedIds.isNotEmpty()
+    val selectionMode = selectedKeys.isNotEmpty()
+    val displayName: (DownloadRecord) -> String = { rec ->
+        rec.displayName.ifBlank {
+            if (rec.targetPath.startsWith("content://")) "Downloaded file" else File(rec.targetPath).name
+        }
+    }
 
-    if (showAddScreen) {
-        AddDownloadScreen(
-            showAdvancedInitially = showAdvancedAdd,
-            onBack = { showAddScreen = false },
+    fun recordMatches(rec: DownloadRecord, f: DownloadFilter): Boolean = when (f) {
+        DownloadFilter.ALL -> true
+        DownloadFilter.TORRENTS -> false
+        DownloadFilter.ACTIVE -> rec.status.isActive
+        DownloadFilter.QUEUED -> rec.status == DownloadStatus.QUEUED
+        DownloadFilter.COMPLETED -> rec.status == DownloadStatus.COMPLETED
+        DownloadFilter.FAILED -> rec.status == DownloadStatus.FAILED
+        DownloadFilter.PAUSED -> rec.status == DownloadStatus.PAUSED
+    }
+
+    fun torrentMatches(t: TorrentItemState, f: DownloadFilter): Boolean = when (f) {
+        DownloadFilter.ALL, DownloadFilter.TORRENTS -> true
+        DownloadFilter.ACTIVE -> t.status.isActive
+        DownloadFilter.QUEUED -> t.status == DownloadStatus.QUEUED
+        DownloadFilter.COMPLETED -> t.status == DownloadStatus.COMPLETED
+        DownloadFilter.FAILED -> t.status == DownloadStatus.FAILED
+        DownloadFilter.PAUSED -> t.status == DownloadStatus.PAUSED
+    }
+
+    fun filterCount(f: DownloadFilter): Int {
+        if (f == DownloadFilter.ALL) return records.size + torrents.size
+        if (f == DownloadFilter.TORRENTS) return torrents.size
+        return records.count { recordMatches(it, f) } + torrents.count { torrentMatches(it, f) }
+    }
+
+    val filteredRecords = records
+        .filter { rec ->
+            recordMatches(rec, filter) &&
+                (query.isBlank() ||
+                    displayName(rec).contains(query, true) ||
+                    rec.targetPath.contains(query, true) ||
+                    rec.url.contains(query, true) ||
+                    rec.category.contains(query, true)) &&
+                (fileCategory == null || rec.category.equals(fileCategory, true))
+        }
+        .let { list ->
+            val sorted = when (sort) {
+                DownloadSort.DATE -> list.sortedBy { it.createdAtMs }
+                DownloadSort.NAME -> list.sortedBy { displayName(it).lowercase(Locale.getDefault()) }
+                DownloadSort.SIZE -> list.sortedBy { it.totalBytes }
+                DownloadSort.PROGRESS -> list.sortedBy { rec ->
+                    if (rec.totalBytes > 0) rec.completedBytes.toFloat() / rec.totalBytes.toFloat() else 0f
+                }
+                DownloadSort.SPEED -> list.sortedBy { it.speedBytesPerSec }
+            }
+            if (sortAscending) sorted else sorted.reversed()
+        }
+    val filteredTorrents = torrents
+        .filter { t ->
+            torrentMatches(t, filter) && (query.isBlank() || t.name.contains(query, true))
+        }
+        .let { list ->
+            val sorted = when (sort) {
+                DownloadSort.DATE -> list
+                DownloadSort.NAME -> list.sortedBy { it.name.lowercase(Locale.getDefault()) }
+                DownloadSort.SIZE -> list.sortedBy { it.totalBytes }
+                DownloadSort.PROGRESS -> list.sortedBy { t ->
+                    if (t.totalBytes > 0) t.downloadedBytes.toFloat() / t.totalBytes.toFloat() else 0f
+                }
+                DownloadSort.SPEED -> list.sortedBy { it.downloadRateBps }
+            }
+            if (sortAscending) sorted else sorted.reversed()
+        }
+
+    val detailRecord = detailKey?.takeIf { it.startsWith("dl:") }?.removePrefix("dl:")
+        ?.let { id -> records.firstOrNull { it.id == id } }
+    val detailTorrent = detailKey?.takeIf { it.startsWith("tr:") }?.removePrefix("tr:")
+        ?.let { id -> torrents.firstOrNull { it.id == id } }
+
+    val storagePath = downloadDirPath.ifBlank {
+        context.getExternalFilesDir(null)?.absolutePath ?: context.filesDir.absolutePath
+    }
+    val freeBytes = remember(storagePath) {
+        runCatching { StatFs(storagePath).availableBytes }.getOrNull()
+    }
+
+    fun showMessage(message: String) {
+        scope.launch { snackbarHostState.showSnackbar(message) }
+    }
+
+    fun copyText(label: String, value: String) {
+        runCatching {
+            val cm = context.getSystemService(ClipboardManager::class.java)
+            cm?.setPrimaryClip(ClipData.newPlainText(label, value))
+        }
+        showMessage("Copied")
+    }
+
+    fun openWith(rec: DownloadRecord) {
+        DownloadFileActions.open(context, rec.targetPath, displayName(rec)).onFailure { error ->
+            showMessage(error.message ?: "No app can open this file")
+        }
+    }
+
+    fun share(rec: DownloadRecord) {
+        DownloadFileActions.share(context, rec.url, rec.targetPath, displayName(rec)).onFailure { error ->
+            showMessage(error.message ?: "Could not share this download")
+        }
+    }
+
+    fun removeDownloadFromList(rec: DownloadRecord) {
+        onRemoveDownload(rec.id, false)
+        if (detailKey == DownloadListKeys.forDownload(rec.id)) detailKey = null
+        scope.launch {
+            val result = snackbarHostState.showSnackbar(
+                message = "Removed ${displayName(rec)}",
+                actionLabel = "Undo"
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                onResumeDownload(rec)
+            }
+        }
+    }
+
+    fun requestDeleteDownloadFile(rec: DownloadRecord) {
+        pendingDeleteDownload = rec
+    }
+
+    fun performDeleteDownloadFile(rec: DownloadRecord) {
+        onRemoveDownload(rec.id, true)
+        if (detailKey == DownloadListKeys.forDownload(rec.id)) detailKey = null
+    }
+
+    fun requestRename(rec: DownloadRecord) {
+        renameTarget = rec
+        renameInput = displayName(rec)
+    }
+
+    fun requestRemoveTorrent(torrent: TorrentItemState) {
+        pendingTorrentRemove = torrent
+    }
+
+    fun handleRowClick(key: String) {
+        if (selectionMode) {
+            selectedKeys = if (key in selectedKeys) selectedKeys - key else selectedKeys + key
+        } else {
+            detailKey = key
+        }
+    }
+
+    fun handleRowLongClick(key: String) {
+        selectedKeys = if (key in selectedKeys) selectedKeys - key else selectedKeys + key
+    }
+
+    if (showAddDialog) {
+        AddDownloadDialog(
+            isPrivateTab = isPrivateTab,
+            queueNames = queueNames,
+            onDismiss = { showAddDialog = false },
             onStartHttp = { req ->
-                showAddScreen = false
+                showAddDialog = false
                 onAddDownload(req)
             },
-            onStartMagnet = { uri, seq ->
-                showAddScreen = false
+            onStartMagnet = { uri, sequential, streaming ->
+                showAddDialog = false
                 if (isPrivateTab || askBeforeAddingTorrent) {
-                    pendingMagnetConfirm = uri to seq
+                    pendingMagnetConfirm = uri to (sequential to streaming)
                 } else {
-                    onAddMagnet(uri, seq)
+                    onAddMagnet(uri, sequential, streaming)
                 }
             },
             onPickTorrentFile = {
-                showAddScreen = false
+                showAddDialog = false
                 onPickTorrentFile()
             }
         )
-        return
     }
 
-    SkinkFullScreenScaffold(
-        title = if (selectionMode) "${selectedIds.size} selected" else "Downloads",
-        onBack = {
-            if (selectionMode) selectedIds = emptySet() else onBack()
-        },
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        actions = {
-            if (selectionMode) {
-                SkinkTouchIconButton(
-                    icon = Icons.Rounded.Pause,
-                    contentDescription = "Pause selected",
-                    onClick = {
-                        selectedIds.forEach { id ->
-                            if (id.startsWith("dl:")) onPauseDownload(id.removePrefix("dl:"))
-                            else onPauseTorrent(id.removePrefix("tr:"))
-                        }
-                        selectedIds = emptySet()
+    if (showQueueScreen) {
+        QueueManagementScreen(
+            queueNames = queueNames,
+            getQueueConcurrency = getQueueConcurrency,
+            isQueueEnabled = isQueueEnabled,
+            onSetQueueConcurrency = onSetQueueConcurrency,
+            onSetQueueEnabled = onSetQueueEnabled,
+            meteredPolicy = meteredPolicy,
+            onSetMeteredPolicy = onSetMeteredPolicy,
+            alternateSpeedLimitBps = alternateSpeedLimitBps,
+            onOpenSpeedLimit = {
+                speedLimitInput = if (alternateSpeedLimitBps > 0) (alternateSpeedLimitBps / 1024).toString() else ""
+                showSpeedDialog = true
+            },
+            onBack = { showQueueScreen = false }
+        )
+    } else {
+    val actions: @Composable RowScope.() -> Unit = {
+        if (selectionMode) {
+            SkinkTouchIconButton(
+                icon = Icons.Rounded.Pause,
+                contentDescription = "Pause selected",
+                onClick = {
+                    selectedKeys.forEach { key ->
+                        if (key.startsWith("dl:")) onPauseDownload(key.removePrefix("dl:"))
+                        else onPauseTorrent(key.removePrefix("tr:"))
                     }
-                )
+                    selectedKeys = emptySet()
+                }
+            )
+            SkinkTouchIconButton(
+                icon = Icons.Rounded.PlayArrow,
+                contentDescription = "Resume selected",
+                onClick = {
+                    selectedKeys.forEach { key ->
+                        if (key.startsWith("dl:")) {
+                            records.firstOrNull { DownloadListKeys.forDownload(it.id) == key }?.let(onResumeDownload)
+                        } else {
+                            onResumeTorrent(key.removePrefix("tr:"))
+                        }
+                    }
+                    selectedKeys = emptySet()
+                }
+            )
+            SkinkTouchIconButton(
+                icon = Icons.Rounded.Delete,
+                contentDescription = "Delete selected",
+                onClick = { pendingDeleteConfirm = selectedKeys }
+            )
+        } else {
+            Box {
                 SkinkTouchIconButton(
-                    icon = Icons.Rounded.PlayArrow,
-                    contentDescription = "Resume selected",
-                    onClick = {
-                        selectedIds.forEach { id ->
-                            if (id.startsWith("dl:")) {
-                                records.firstOrNull { it.id == id.removePrefix("dl:") }?.let(onResumeDownload)
-                            } else {
-                                onResumeTorrent(id.removePrefix("tr:"))
+                    icon = Icons.Rounded.FilterList,
+                    contentDescription = "Sort and filter downloads",
+                    onClick = { showSortMenu = true }
+                )
+                DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
+                    Text(
+                        "Sort by",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SkinkThemeTokens.semantic.mutedText,
+                        modifier = Modifier.padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.xs)
+                    )
+                    DownloadSort.entries.forEach { option ->
+                        DropdownMenuItem(
+                            text = { Text(if (sort == option) "✓ ${option.label}" else option.label) },
+                            onClick = {
+                                if (sort == option) sortAscending = !sortAscending else {
+                                    sort = option
+                                    sortAscending = option == DownloadSort.NAME
+                                }
+                                showSortMenu = false
                             }
-                        }
-                        selectedIds = emptySet()
+                        )
                     }
-                )
+                    HorizontalDivider()
+                    DropdownMenuItem(
+                        text = { Text(if (sortAscending) "Order: Ascending" else "Order: Descending") },
+                        onClick = { sortAscending = !sortAscending }
+                    )
+                    HorizontalDivider()
+                    Text(
+                        "File type",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SkinkThemeTokens.semantic.mutedText,
+                        modifier = Modifier.padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.xs)
+                    )
+                    DropdownMenuItem(
+                        text = { Text(if (fileCategory == null) "✓ All types" else "All types") },
+                        onClick = { fileCategory = null; showSortMenu = false }
+                    )
+                    FILE_CATEGORIES.forEach { category ->
+                        DropdownMenuItem(
+                            text = { Text(if (fileCategory == category) "✓ $category" else category) },
+                            onClick = { fileCategory = category; showSortMenu = false }
+                        )
+                    }
+                }
+            }
+            SkinkTouchIconButton(
+                icon = Icons.Rounded.Add,
+                contentDescription = "Add download",
+                onClick = { showAddDialog = true }
+            )
+            Box {
                 SkinkTouchIconButton(
-                    icon = Icons.Rounded.Delete,
-                    contentDescription = "Delete selected",
-                    onClick = { pendingDeleteConfirm = selectedIds.toList() }
+                    icon = Icons.Rounded.MoreVert,
+                    contentDescription = "More download actions",
+                    onClick = { showMoreMenu = true }
                 )
-            } else {
-                if (records.isNotEmpty() || torrents.isNotEmpty()) {
-                    SkinkTouchIconButton(
-                        icon = Icons.Rounded.SelectAll,
-                        contentDescription = "Select downloads",
+                DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
+                    if (filteredRecords.isNotEmpty() || filteredTorrents.isNotEmpty()) {
+                        DropdownMenuItem(
+                            text = { Text("Select all") },
+                            leadingIcon = { Icon(Icons.Rounded.SelectAll, null) },
+                            onClick = {
+                                showMoreMenu = false
+                                selectedKeys = filteredRecords.map { DownloadListKeys.forDownload(it.id) }.toSet() +
+                                    filteredTorrents.map { DownloadListKeys.forTorrent(it.id) }.toSet()
+                            }
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text("Manage queues") },
+                        leadingIcon = { Icon(Icons.Rounded.Tune, null) },
+                        onClick = { showMoreMenu = false; showQueueScreen = true }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Torrent settings") },
+                        leadingIcon = { Icon(Icons.Rounded.SwapVert, null) },
+                        onClick = { showMoreMenu = false; showTorrentConfig = true }
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                if (alternateSpeedLimitBps > 0) {
+                                    "Speed limit: ${formatSpeed(alternateSpeedLimitBps.toDouble())}"
+                                } else "Alternate speed limit"
+                            )
+                        },
+                        leadingIcon = { Icon(Icons.Rounded.Speed, null) },
                         onClick = {
-                            selectedIds = records.map { "dl:${it.id}" }.toSet() +
-                                torrents.map { "tr:${it.id}" }.toSet()
+                            showMoreMenu = false
+                            speedLimitInput = if (alternateSpeedLimitBps > 0) (alternateSpeedLimitBps / 1024).toString() else ""
+                            showSpeedDialog = true
                         }
                     )
                 }
-                SkinkTouchIconButton(
-                    icon = Icons.Rounded.Speed,
-                    contentDescription = "Alternate speed limit",
-                    onClick = {
-                        speedLimitInput = if (alternateSpeedLimitBps > 0) (alternateSpeedLimitBps / 1024).toString() else ""
-                        showSpeedDialog = true
-                    }
-                )
-                SkinkTouchIconButton(
-                    icon = Icons.Rounded.Tune,
-                    contentDescription = "Manage queues",
-                    onClick = {
-                        queueEdits = queueNames.associateWith { name -> getQueueConcurrency(name) to isQueueEnabled(name) }
-                        showQueueDialog = true
-                    }
-                )
-                SkinkTouchIconButton(
-                    icon = Icons.Rounded.Add,
-                    contentDescription = "Add download",
-                    onClick = { showAdvancedAdd = false; showAddScreen = true }
-                )
-            }
-        }
-    ) { padding ->
-        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = { Text("Search downloads") },
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.sm)
-            )
-
-            val filteredRecords = records.filter {
-                searchQuery.isBlank() ||
-                    it.targetPath.contains(searchQuery, true) ||
-                    it.url.contains(searchQuery, true) ||
-                    it.category.contains(searchQuery, true)
-            }
-            val filteredTorrents = torrents.filter {
-                searchQuery.isBlank() || it.name.contains(searchQuery, true)
-            }
-
-            if (filteredRecords.isEmpty() && filteredTorrents.isEmpty()) {
-                SkinkStateView(
-                    kind = UiStateKind.EMPTY,
-                    title = if (searchQuery.isBlank()) "No downloads yet" else "No matching downloads",
-                    message = if (searchQuery.isBlank()) {
-                        "Files and torrents you download will appear here."
-                    } else {
-                        "Try a different file name or category."
-                    },
-                    primaryActionLabel = if (searchQuery.isBlank()) "Add download" else "Clear search",
-                    onPrimaryAction = {
-                        if (searchQuery.isBlank()) showAddScreen = true else searchQuery = ""
-                    }
-                )
-            } else {
-                LazyColumn(modifier = Modifier.fillMaxSize()) {
-                    items(filteredRecords, key = { "dl:${it.id}" }) { rec ->
-                        val key = "dl:${rec.id}"
-                        val isSelected = key in selectedIds
-                        val isContentUri = rec.targetPath.startsWith("content://")
-                        val displayName = rec.displayName.ifBlank { if (isContentUri) "Downloaded file" else File(rec.targetPath).name }
-                        val fileExists = isContentUri || File(rec.targetPath).exists()
-                        val progress = if (rec.totalBytes > 0) {
-                            (rec.completedBytes.toFloat() / rec.totalBytes.toFloat()).coerceIn(0f, 1f)
-                        } else 0f
-
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .combinedClickable(
-                                    onClick = {
-                                        if (selectionMode) {
-                                            selectedIds = if (isSelected) selectedIds - key else selectedIds + key
-                                        }
-                                    },
-                                    onLongClick = {
-                                        selectedIds = if (isSelected) selectedIds - key else selectedIds + key
-                                    }
-                                )
-                                .padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.md)
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (selectionMode) {
-                                    Icon(
-                                        imageVector = if (isSelected) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
-                                        contentDescription = if (isSelected) "Selected" else "Not selected",
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                    Spacer(Modifier.width(SkinkSpacing.sm))
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = displayName,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Spacer(Modifier.height(SkinkSpacing.xxs))
-                                    Text(
-                                        text = formatDownloadMeta(rec),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = SkinkThemeTokens.semantic.mutedText
-                                    )
-                                }
-                                if (!selectionMode) {
-                                    when {
-                                        rec.status.isActive -> {
-                                            SkinkTouchIconButton(
-                                                icon = Icons.Rounded.Pause,
-                                                contentDescription = "Pause $displayName",
-                                                onClick = { onPauseDownload(rec.id) }
-                                            )
-                                        }
-                                        rec.status == DownloadStatus.PAUSED || rec.status == DownloadStatus.FAILED -> {
-                                            SkinkTouchIconButton(
-                                                icon = Icons.Rounded.PlayArrow,
-                                                contentDescription = "Resume $displayName",
-                                                onClick = { onResumeDownload(rec) }
-                                            )
-                                        }
-                                        else -> {
-                                            SkinkTouchIconButton(
-                                                icon = Icons.Rounded.Close,
-                                                contentDescription = "Remove $displayName",
-                                                onClick = {
-                                                    onRemoveDownload(rec.id, false)
-                                                    scope.launch {
-                                                        val res = snackbarHostState.showSnackbar(
-                                                            message = "Removed $displayName",
-                                                            actionLabel = "Undo"
-                                                        )
-                                                        if (res == SnackbarResult.ActionPerformed) {
-                                                            onResumeDownload(rec)
-                                                        }
-                                                    }
-                                                }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (rec.status.isActive && rec.totalBytes > 0) {
-                                Spacer(Modifier.height(SkinkSpacing.xs))
-                                LinearProgressIndicator(
-                                    progress = { progress },
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-
-                            if (rec.status == DownloadStatus.FAILED && rec.errorMessage.isNotBlank()) {
-                                Spacer(Modifier.height(SkinkSpacing.xs))
-                                Text(
-                                    text = humanReadableError(rec.errorMessage),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error
-                                )
-                                TextButton(
-                                    onClick = { onOpenSourcePage(rec.request.refreshTarget.ifBlank { rec.url }) },
-                                    modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
-                                ) {
-                                    Icon(Icons.Rounded.Refresh, null)
-                                    Spacer(Modifier.width(SkinkSpacing.xs))
-                                    Text("Refresh link")
-                                }
-                            } else if (rec.status == DownloadStatus.COMPLETED && fileExists && !selectionMode) {
-                                TextButton(
-                                    onClick = {
-                                        runCatching {
-                                            val uri = if (isContentUri) {
-                                                android.net.Uri.parse(rec.targetPath)
-                                            } else {
-                                                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", File(rec.targetPath))
-                                            }
-                                            val intent = Intent(Intent.ACTION_VIEW).apply {
-                                                setDataAndType(uri, "*/*")
-                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                            }
-                                            context.startActivity(Intent.createChooser(intent, "Open with"))
-                                        }
-                                    },
-                                    modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
-                                ) {
-                                    Text("Open with")
-                                }
-                            }
-                        }
-                        HorizontalDivider(color = SkinkThemeTokens.semantic.divider)
-                    }
-
-                    items(filteredTorrents, key = { "tr:${it.id}" }) { t ->
-                        val key = "tr:${t.id}"
-                        val isSelected = key in selectedIds
-                        val progress = if (t.totalBytes > 0) {
-                            (t.downloadedBytes.toFloat() / t.totalBytes.toFloat()).coerceIn(0f, 1f)
-                        } else 0f
-
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .combinedClickable(
-                                    onClick = {
-                                        if (selectionMode) {
-                                            selectedIds = if (isSelected) selectedIds - key else selectedIds + key
-                                        }
-                                    },
-                                    onLongClick = {
-                                        selectedIds = if (isSelected) selectedIds - key else selectedIds + key
-                                    }
-                                )
-                                .padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.md)
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (selectionMode) {
-                                    Icon(
-                                        imageVector = if (isSelected) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
-                                        contentDescription = if (isSelected) "Selected" else "Not selected",
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                    Spacer(Modifier.width(SkinkSpacing.sm))
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = t.name,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Spacer(Modifier.height(SkinkSpacing.xxs))
-                                    Text(
-                                        text = formatTorrentMeta(t),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = SkinkThemeTokens.semantic.mutedText
-                                    )
-                                }
-                                if (!selectionMode) {
-                                    if (t.status.isActive) {
-                                        SkinkTouchIconButton(
-                                            icon = Icons.Rounded.Pause,
-                                            contentDescription = "Pause ${t.name}",
-                                            onClick = { onPauseTorrent(t.id) }
-                                        )
-                                    } else {
-                                        SkinkTouchIconButton(
-                                            icon = Icons.Rounded.PlayArrow,
-                                            contentDescription = "Resume ${t.name}",
-                                            onClick = { onResumeTorrent(t.id) }
-                                        )
-                                    }
-                                    SkinkTouchIconButton(
-                                        icon = Icons.Rounded.Refresh,
-                                        contentDescription = "Recheck ${t.name}",
-                                        onClick = { onRecheckTorrent(t.id) }
-                                    )
-                                }
-                            }
-                            if (t.status.isActive && t.totalBytes > 0) {
-                                Spacer(Modifier.height(SkinkSpacing.xs))
-                                LinearProgressIndicator(
-                                    progress = { progress },
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                        }
-                        HorizontalDivider(color = SkinkThemeTokens.semantic.divider)
-                    }
-                }
             }
         }
     }
 
-    pendingMagnetConfirm?.let { (magnet, sequential) ->
+    val scaffoldTitle = if (selectionMode) "${selectedKeys.size} selected" else "Downloads"
+    if (!windowInfo.supportsTwoPane && (detailRecord != null || detailTorrent != null)) {
+        val rec = detailRecord
+        if (rec != null) {
+            DownloadDetailsPane(
+                record = rec,
+                showBack = true,
+                onBack = { detailKey = null },
+                onPause = { onPauseDownload(rec.id) },
+                onResume = { onResumeDownload(rec) },
+                onCancel = { onCancelDownload(rec.id) },
+                onOpenWith = { openWith(rec) },
+                onShare = { share(rec) },
+                onRequestRemove = { deleteFile ->
+                    if (deleteFile) requestDeleteDownloadFile(rec) else removeDownloadFromList(rec)
+                },
+                onOpenSourcePage = { onOpenSourcePage(rec.request.refreshTarget.ifBlank { rec.url }) },
+                onUpdateRequest = onUpdateDownload?.let { updater -> { req -> updater(rec, req) } },
+                onCopyText = { copyText("Download link", it) },
+                onRename = { requestRename(rec) }
+            )
+        } else {
+            val torrent = detailTorrent
+            if (torrent != null) {
+                TorrentDetailsPane(
+                    torrent = torrent,
+                    showBack = true,
+                    onBack = { detailKey = null },
+                    onPause = { onPauseTorrent(torrent.id) },
+                    onResume = { onResumeTorrent(torrent.id) },
+                    onRecheck = { onRecheckTorrent(torrent.id) },
+                    onRequestRemove = { requestRemoveTorrent(torrent) },
+                    onReannounce = { onReannounceTorrent(torrent.id) },
+                    onSetSpeedLimits = onSetTorrentSpeedLimits?.let { setLimits ->
+                        { down, up -> setLimits(torrent.id, down, up) }
+                    },
+                    onSetFilePriority = onSetTorrentFilePriority?.let { setPriority ->
+                        { index, priority -> setPriority(torrent.id, index, priority) }
+                    },
+                    onCopyText = { copyText("Copied", it) },
+                    onMoveStorage = {
+                        pendingMoveTorrentId = torrent.id
+                        moveFolderLauncher.launch(null)
+                    }
+                )
+            }
+        }
+    } else {
+    SkinkFullScreenScaffold(
+        title = scaffoldTitle,
+        onBack = {
+            if (selectionMode) selectedKeys = emptySet() else onBack()
+        },
+        actions = actions,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        showBack = showBack
+    ) { padding ->
+        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+            DownloadFiltersAndSummary(
+                records = records,
+                torrents = torrents,
+                filter = filter,
+                onFilterChange = { filter = it },
+                query = query,
+                onQueryChange = { query = it },
+                freeBytes = freeBytes,
+                isPrivateTab = isPrivateTab,
+                countFor = { filterCount(it) }
+            )
+            if (downloadLocation?.accessLost == true) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.xs),
+                    shape = SkinkShapes.medium
+                ) {
+                    Column(
+                        modifier = Modifier.padding(SkinkSpacing.md),
+                        verticalArrangement = Arrangement.spacedBy(SkinkSpacing.xs)
+                    ) {
+                        Text(
+                            "Download folder access lost",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        Text(
+                            "Skink cannot access ${downloadLocation.label.ifBlank { "the selected folder" }}. Android may have revoked permission or the folder is unavailable. Choose a replacement folder to keep downloading.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(SkinkSpacing.sm)) {
+                            if (onChangeDownloadFolder != null) {
+                                TextButton(
+                                    onClick = onChangeDownloadFolder,
+                                    modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                                ) { Text("Choose folder") }
+                            }
+                            if (onUseAppDownloadFolder != null) {
+                                TextButton(
+                                    onClick = onUseAppDownloadFolder,
+                                    modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                                ) { Text("Use app folder") }
+                            }
+                        }
+                    }
+                }
+            }
+            if (windowInfo.supportsTwoPane) {
+                Row(modifier = Modifier.fillMaxSize()) {
+                    DownloadListContent(
+                        filteredRecords = filteredRecords,
+                        filteredTorrents = filteredTorrents,
+                        allRecords = records,
+                        allTorrents = torrents,
+                        filter = filter,
+                        query = query,
+                        fileCategory = fileCategory,
+                        selectionMode = selectionMode,
+                        selectedKeys = selectedKeys,
+                        detailKey = detailKey,
+                        displayName = displayName,
+                        onRowClick = { handleRowClick(it) },
+                        onRowLongClick = { handleRowLongClick(it) },
+                        onClearFilters = {
+                            query = ""
+                            fileCategory = null
+                            filter = DownloadFilter.ALL
+                        },
+                        onAddDownload = { showAddDialog = true },
+                        onPauseDownload = onPauseDownload,
+                        onResumeDownload = onResumeDownload,
+                        onOpenWith = { openWith(it) },
+                        onShare = { share(it) },
+                        onCopyLink = { copyText("Download link", it.url) },
+                        onRemoveFromList = { removeDownloadFromList(it) },
+                        onRequestDeleteFile = { requestDeleteDownloadFile(it) },
+                        onRenameDownload = { requestRename(it) },
+                        onOpenSourcePage = onOpenSourcePage,
+                        onPauseTorrent = onPauseTorrent,
+                        onResumeTorrent = onResumeTorrent,
+                        onRecheckTorrent = onRecheckTorrent,
+                        onRequestRemoveTorrent = { requestRemoveTorrent(it) },
+                        modifier = Modifier.width(SkinkSizes.listPaneWidth).fillMaxHeight()
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(SkinkSpacing.dividerThickness)
+                            .fillMaxHeight()
+                            .background(SkinkThemeTokens.semantic.divider)
+                    )
+                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                        when {
+                            detailRecord != null -> DownloadDetailsPane(
+                                record = detailRecord,
+                                showBack = false,
+                                onBack = { detailKey = null },
+                                onPause = { onPauseDownload(detailRecord.id) },
+                                onResume = { onResumeDownload(detailRecord) },
+                                onCancel = { onCancelDownload(detailRecord.id) },
+                                onOpenWith = { openWith(detailRecord) },
+                                onShare = { share(detailRecord) },
+                                onRequestRemove = { deleteFile ->
+                                    if (deleteFile) requestDeleteDownloadFile(detailRecord)
+                                    else removeDownloadFromList(detailRecord)
+                                },
+                                onOpenSourcePage = {
+                                    onOpenSourcePage(detailRecord.request.refreshTarget.ifBlank { detailRecord.url })
+                                },
+                                onUpdateRequest = onUpdateDownload?.let { updater ->
+                                    { req -> updater(detailRecord, req) }
+                                },
+                                onCopyText = { copyText("Download link", it) },
+                                onRename = { requestRename(detailRecord) }
+                            )
+                            detailTorrent != null -> TorrentDetailsPane(
+                                torrent = detailTorrent,
+                                showBack = false,
+                                onBack = { detailKey = null },
+                                onPause = { onPauseTorrent(detailTorrent.id) },
+                                onResume = { onResumeTorrent(detailTorrent.id) },
+                                onRecheck = { onRecheckTorrent(detailTorrent.id) },
+                                onRequestRemove = { requestRemoveTorrent(detailTorrent) },
+                                onReannounce = { onReannounceTorrent(detailTorrent.id) },
+                                onSetSpeedLimits = onSetTorrentSpeedLimits?.let { setLimits ->
+                                    { down, up -> setLimits(detailTorrent.id, down, up) }
+                                },
+                                onSetFilePriority = onSetTorrentFilePriority?.let { setPriority ->
+                                    { index, priority -> setPriority(detailTorrent.id, index, priority) }
+                                },
+                                onCopyText = { copyText("Copied", it) },
+                                onMoveStorage = {
+                                    pendingMoveTorrentId = detailTorrent.id
+                                    moveFolderLauncher.launch(null)
+                                }
+                            )
+                            else -> SkinkStateView(
+                                kind = UiStateKind.EMPTY,
+                                title = "Select an item",
+                                message = "Choose a download or torrent to see its details and controls.",
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
+                }
+            } else {
+                DownloadListContent(
+                    filteredRecords = filteredRecords,
+                    filteredTorrents = filteredTorrents,
+                    allRecords = records,
+                    allTorrents = torrents,
+                    filter = filter,
+                    query = query,
+                    fileCategory = fileCategory,
+                    selectionMode = selectionMode,
+                    selectedKeys = selectedKeys,
+                    detailKey = detailKey,
+                    displayName = displayName,
+                    onRowClick = { handleRowClick(it) },
+                    onRowLongClick = { handleRowLongClick(it) },
+                    onClearFilters = {
+                        query = ""
+                        fileCategory = null
+                        filter = DownloadFilter.ALL
+                    },
+                    onAddDownload = { showAddDialog = true },
+                    onPauseDownload = onPauseDownload,
+                    onResumeDownload = onResumeDownload,
+                    onOpenWith = { openWith(it) },
+                    onShare = { share(it) },
+                    onCopyLink = { copyText("Download link", it.url) },
+                    onRemoveFromList = { removeDownloadFromList(it) },
+                    onRequestDeleteFile = { requestDeleteDownloadFile(it) },
+                    onRenameDownload = { requestRename(it) },
+                    onOpenSourcePage = onOpenSourcePage,
+                    onPauseTorrent = onPauseTorrent,
+                    onResumeTorrent = onResumeTorrent,
+                    onRecheckTorrent = onRecheckTorrent,
+                    onRequestRemoveTorrent = { requestRemoveTorrent(it) },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+    }
+    }
+    }
+
+    renameTarget?.let { rec ->
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("Rename file") },
+            text = {
+                Column {
+                    Text(
+                        "Enter a new file name. Skink keeps the original extension if you leave it out.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SkinkThemeTokens.semantic.mutedText
+                    )
+                    Spacer(Modifier.height(SkinkSpacing.sm))
+                    OutlinedTextField(
+                        value = renameInput,
+                        onValueChange = { renameInput = it },
+                        label = { Text("File name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = renameInput.isNotBlank(),
+                    onClick = {
+                        val result = onRenameDownload?.invoke(rec.id, renameInput)
+                            ?: Result.failure(IllegalStateException("Renaming is not available."))
+                        result.onSuccess {
+                            renameTarget = null
+                            showMessage("Renamed to ${renameInput.trim()}")
+                        }.onFailure { error ->
+                            showMessage(error.message ?: "Could not rename the file")
+                        }
+                    },
+                    modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                ) { Text("Rename") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { renameTarget = null },
+                    modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                ) { Text("Cancel") }
+            }
+        )
+    }
+
+    pendingMagnetConfirm?.let { (magnet, payload) ->
+        val (sequential, streaming) = payload as Pair<Boolean, Boolean>
         AlertDialog(
             onDismissRequest = { pendingMagnetConfirm = null },
             title = { Text(if (isPrivateTab) "Add torrent from private tab?" else "Add torrent?") },
@@ -472,39 +882,109 @@ fun DownloadsScreen(
                     buildString {
                         if (isPrivateTab) appendLine("You are adding a torrent from a private tab.")
                         appendLine("Peers in the swarm can see your IP address.")
-                        append("Uploads run only on unmetered networks and stop at ratio 1.0.")
+                        append("Uploads run only on unmetered networks and stop at the ratio set in Settings.")
                     }
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    pendingMagnetConfirm = null
-                    onAddMagnet(magnet, sequential)
-                }) { Text("Add torrent") }
+                TextButton(
+                    onClick = {
+                        pendingMagnetConfirm = null
+                        onAddMagnet(magnet, sequential, streaming)
+                    },
+                    modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                ) { Text("Add torrent") }
             },
             dismissButton = {
-                TextButton(onClick = { pendingMagnetConfirm = null }) { Text("Cancel") }
+                TextButton(
+                    onClick = { pendingMagnetConfirm = null },
+                    modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                ) { Text("Cancel") }
             }
         )
     }
 
-    pendingDeleteConfirm?.let { ids ->
+    pendingDeleteConfirm?.let { keys ->
         AlertDialog(
             onDismissRequest = { pendingDeleteConfirm = null },
-            title = { Text("Delete ${ids.size} item(s)?") },
-            text = { Text("This removes the selected downloads from the list and deletes their downloaded files.") },
+            title = { Text("Delete ${keys.size} item(s)?") },
+            text = { Text("This removes the selected items from the list and deletes their downloaded files. This cannot be undone.") },
             confirmButton = {
-                TextButton(onClick = {
-                    ids.forEach { key ->
-                        if (key.startsWith("dl:")) onRemoveDownload(key.removePrefix("dl:"), true)
-                        else onRemoveTorrent(key.removePrefix("tr:"), true)
-                    }
-                    selectedIds = emptySet()
-                    pendingDeleteConfirm = null
-                }) { Text("Delete") }
+                TextButton(
+                    onClick = {
+                        keys.forEach { key ->
+                            if (key.startsWith("dl:")) onRemoveDownload(key.removePrefix("dl:"), true)
+                            else onRemoveTorrent(key.removePrefix("tr:"), true)
+                        }
+                        if (keys.any { it == detailKey }) detailKey = null
+                        selectedKeys = emptySet()
+                        pendingDeleteConfirm = null
+                    },
+                    modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                ) { Text("Delete") }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDeleteConfirm = null }) { Text("Cancel") }
+                TextButton(
+                    onClick = { pendingDeleteConfirm = null },
+                    modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                ) { Text("Cancel") }
+            }
+        )
+    }
+
+    pendingDeleteDownload?.let { rec ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteDownload = null },
+            title = { Text("Delete file?") },
+            text = { Text("This removes ${displayName(rec)} from the list and deletes the downloaded file. This cannot be undone.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDeleteDownload = null
+                        performDeleteDownloadFile(rec)
+                    },
+                    modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                ) { Text("Delete file") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingDeleteDownload = null },
+                    modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                ) { Text("Cancel") }
+            }
+        )
+    }
+
+    pendingTorrentRemove?.let { torrent ->
+        AlertDialog(
+            onDismissRequest = { pendingTorrentRemove = null },
+            title = { Text("Remove torrent?") },
+            text = { Text("Remove ${torrent.name} from the list? You can keep the downloaded files or delete them.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingTorrentRemove = null
+                        onRemoveTorrent(torrent.id, true)
+                        if (detailKey == "tr:${torrent.id}") detailKey = null
+                    },
+                    modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                ) { Text("Delete files") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(
+                        onClick = { pendingTorrentRemove = null },
+                        modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                    ) { Text("Cancel") }
+                    TextButton(
+                        onClick = {
+                            pendingTorrentRemove = null
+                            onRemoveTorrent(torrent.id, false)
+                            if (detailKey == DownloadListKeys.forTorrent(torrent.id)) detailKey = null
+                        },
+                        modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                    ) { Text("Keep files") }
+                }
             }
         )
     }
@@ -515,7 +995,10 @@ fun DownloadsScreen(
             title = { Text("Alternate speed limit") },
             text = {
                 Column {
-                    Text("Total download speed limit in KiB/s. Empty or 0 turns it off.", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        "Total download speed limit in KiB/s. Empty or 0 turns it off.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
                     Spacer(Modifier.height(SkinkSpacing.sm))
                     OutlinedTextField(
                         value = speedLimitInput,
@@ -527,135 +1010,732 @@ fun DownloadsScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    onSetAlternateSpeedLimit((speedLimitInput.toLongOrNull() ?: 0L) * 1024L)
-                    showSpeedDialog = false
-                }) { Text("Save") }
+                TextButton(
+                    onClick = {
+                        onSetAlternateSpeedLimit((speedLimitInput.toLongOrNull() ?: 0L) * 1024L)
+                        showSpeedDialog = false
+                    },
+                    modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                ) { Text("Save") }
             },
-            dismissButton = { TextButton(onClick = { showSpeedDialog = false }) { Text("Cancel") } }
+            dismissButton = {
+                TextButton(
+                    onClick = { showSpeedDialog = false },
+                    modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                ) { Text("Cancel") }
+            }
         )
     }
 
-    if (showQueueDialog) {
-        AlertDialog(
-            onDismissRequest = { showQueueDialog = false },
-            title = { Text("Download queues") },
-            text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    queueNames.forEach { name ->
-                        val edit = queueEdits[name] ?: (0 to true)
-                        Text(name, style = MaterialTheme.typography.titleSmall)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedTextField(
-                                value = if (edit.first == 0) "" else edit.first.toString(),
-                                onValueChange = { v ->
-                                    val parsed = v.filter(Char::isDigit).toIntOrNull()?.coerceIn(0, 64) ?: 0
-                                    queueEdits = queueEdits + (name to (parsed to edit.second))
-                                },
-                                label = { Text("Max active (0 unlimited)") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Checkbox(
-                                checked = edit.second,
-                                onCheckedChange = { checked -> queueEdits = queueEdits + (name to (edit.first to checked)) }
-                            )
-                            Text("Enabled", style = MaterialTheme.typography.bodySmall)
-                        }
-                        Spacer(Modifier.height(SkinkSpacing.sm))
-                    }
-                }
+    if (showTorrentConfig) {
+        TorrentConfigurationDialog(
+            policy = torrentPolicy,
+            onSave = { updated ->
+                onUpdateTorrentPolicy(updated)
+                showTorrentConfig = false
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    queueEdits.forEach { (name, edit) ->
-                        onSetQueueConcurrency(name, edit.first)
-                        onSetQueueEnabled(name, edit.second)
-                    }
-                    showQueueDialog = false
-                }) { Text("Save") }
-            },
-            dismissButton = { TextButton(onClick = { showQueueDialog = false }) { Text("Cancel") } }
+            onDismiss = { showTorrentConfig = false }
         )
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun TorrentFileSelectionDialog(
-    fileName: String,
-    files: List<org.skink.browser.torrent.TorrentFileEntry>,
-    onDismiss: () -> Unit,
-    onConfirm: (Set<Int>) -> Unit
+private fun DownloadFiltersAndSummary(
+    records: List<DownloadRecord>,
+    torrents: List<TorrentItemState>,
+    filter: DownloadFilter,
+    onFilterChange: (DownloadFilter) -> Unit,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    freeBytes: Long?,
+    isPrivateTab: Boolean,
+    countFor: (DownloadFilter) -> Int
 ) {
-    var selected by remember { mutableStateOf(files.map { it.index }.toSet()) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Choose files") },
-        text = {
-            Column {
-                Text(fileName, style = MaterialTheme.typography.bodySmall, color = SkinkThemeTokens.semantic.mutedText)
-                Spacer(Modifier.height(SkinkSpacing.sm))
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    files.forEach { f ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(
-                                checked = f.index in selected,
-                                onCheckedChange = { checked ->
-                                    selected = if (checked) selected + f.index else selected - f.index
-                                }
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(f.path, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Text(
-                                    "${f.sizeBytes / 1024} KiB",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = SkinkThemeTokens.semantic.mutedText
-                                )
-                            }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            placeholder = { Text("Search downloads") },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.xs)
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.xs),
+            horizontalArrangement = Arrangement.spacedBy(SkinkSpacing.sm)
+        ) {
+            DownloadFilter.entries.forEach { option ->
+                val count = countFor(option)
+                FilterChip(
+                    selected = filter == option,
+                    onClick = { onFilterChange(option) },
+                    label = { Text("${option.label} $count") },
+                    modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                )
+            }
+        }
+        if (isPrivateTab) {
+            Text(
+                "Private downloads only. They are not saved after you close private tabs.",
+                style = MaterialTheme.typography.bodySmall,
+                color = SkinkThemeTokens.semantic.mutedText,
+                modifier = Modifier.padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.xs)
+            )
+        }
+        if (records.isNotEmpty() || torrents.isNotEmpty()) {
+            val totalDown = records.filter { it.status == DownloadStatus.DOWNLOADING }.sumOf { it.speedBytesPerSec } +
+                torrents.sumOf { it.downloadRateBps.toDouble() }
+            val totalUp = torrents.sumOf { it.uploadRateBps }.toDouble()
+            val activeCount = records.count { it.status.isActive } + torrents.count { it.status.isActive }
+            val queuedCount = records.count { it.status == DownloadStatus.QUEUED } + torrents.count { it.status == DownloadStatus.QUEUED }
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = SkinkShapes.medium,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.xs)
+            ) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = SkinkSpacing.md, vertical = SkinkSpacing.sm),
+                    horizontalArrangement = Arrangement.spacedBy(SkinkSpacing.lg),
+                    verticalArrangement = Arrangement.spacedBy(SkinkSpacing.sm)
+                ) {
+                    if (filter == DownloadFilter.TORRENTS) {
+                        val totalDownloaded = torrents.sumOf { it.downloadedBytes }
+                        val totalUploaded = torrents.sumOf { it.uploadedBytes }
+                        val aggregateRatio = if (totalDownloaded > 0) totalUploaded.toFloat() / totalDownloaded.toFloat() else 0f
+                        SkinkStatItem("Download speed", formatSpeed(totalDown), icon = Icons.Rounded.PlayArrow)
+                        SkinkStatItem("Upload speed", formatSpeed(totalUp), icon = Icons.Rounded.SwapVert)
+                        SkinkStatItem("Active", activeCount.toString())
+                        SkinkStatItem("Peers", torrents.sumOf { it.numPeers }.toString())
+                        SkinkStatItem("Seeds", torrents.sumOf { it.numSeeds }.toString())
+                        SkinkStatItem("Ratio", String.format(Locale.US, "%.2f", aggregateRatio))
+                    } else {
+                        SkinkStatItem("Download speed", formatSpeed(totalDown), icon = Icons.Rounded.PlayArrow)
+                        if (torrents.isNotEmpty() || totalUp > 0.0) {
+                            SkinkStatItem("Upload speed", formatSpeed(totalUp), icon = Icons.Rounded.SwapVert)
+                        }
+                        SkinkStatItem("Active", activeCount.toString())
+                        SkinkStatItem("Queued", queuedCount.toString())
+                        if (freeBytes != null && freeBytes > 0) {
+                            SkinkStatItem("Free storage", formatBytes(freeBytes))
                         }
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = selected.isNotEmpty(),
-                onClick = { onConfirm(selected) }
-            ) { Text("Add torrent") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
-    )
+        }
+    }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun AddDownloadScreen(
-    showAdvancedInitially: Boolean,
-    onBack: () -> Unit,
-    onStartHttp: (DownloadRequest) -> Unit,
-    onStartMagnet: (String, Boolean) -> Unit,
-    onPickTorrentFile: () -> Unit
+private fun DownloadListContent(
+    filteredRecords: List<DownloadRecord>,
+    filteredTorrents: List<TorrentItemState>,
+    allRecords: List<DownloadRecord>,
+    allTorrents: List<TorrentItemState>,
+    filter: DownloadFilter,
+    query: String,
+    fileCategory: String?,
+    selectionMode: Boolean,
+    selectedKeys: Set<String>,
+    detailKey: String?,
+    displayName: (DownloadRecord) -> String,
+    onRowClick: (String) -> Unit,
+    onRowLongClick: (String) -> Unit,
+    onClearFilters: () -> Unit,
+    onAddDownload: () -> Unit,
+    onPauseDownload: (String) -> Unit,
+    onResumeDownload: (DownloadRecord) -> Unit,
+    onOpenWith: (DownloadRecord) -> Unit,
+    onShare: (DownloadRecord) -> Unit,
+    onCopyLink: (DownloadRecord) -> Unit,
+    onRemoveFromList: (DownloadRecord) -> Unit,
+    onRequestDeleteFile: (DownloadRecord) -> Unit,
+    onRenameDownload: (DownloadRecord) -> Unit,
+    onOpenSourcePage: (String) -> Unit,
+    onPauseTorrent: (String) -> Unit,
+    onResumeTorrent: (String) -> Unit,
+    onRecheckTorrent: (String) -> Unit,
+    onRequestRemoveTorrent: (TorrentItemState) -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    var url by remember { mutableStateOf("") }
-    var segments by remember { mutableStateOf("8") }
-    var speedLimitKib by remember { mutableStateOf("0") }
-    var proxyUrl by remember { mutableStateOf("") }
-    var checksum by remember { mutableStateOf("") }
-    var sequential by remember { mutableStateOf(false) }
-    var showAdvanced by remember { mutableStateOf(showAdvancedInitially) }
-    var queueName by remember { mutableStateOf("Main") }
-    var priorityText by remember { mutableStateOf("0") }
-    var overwriteExisting by remember { mutableStateOf(false) }
-    var sessionLimitMib by remember { mutableStateOf("0") }
-    var openWithPackage by remember { mutableStateOf("") }
+    if (filteredRecords.isEmpty() && filteredTorrents.isEmpty()) {
+        val hasAny = allRecords.isNotEmpty() || allTorrents.isNotEmpty()
+        val filtered = query.isNotBlank() || fileCategory != null || filter != DownloadFilter.ALL
+        val title = when {
+            !hasAny -> "No downloads yet"
+            query.isNotBlank() -> "No matching downloads"
+            filter == DownloadFilter.ACTIVE -> "No active downloads"
+            filter == DownloadFilter.QUEUED -> "Nothing in the queue"
+            filter == DownloadFilter.COMPLETED -> "No completed downloads"
+            filter == DownloadFilter.FAILED -> "No failed downloads"
+            filter == DownloadFilter.PAUSED -> "No paused downloads"
+            filter == DownloadFilter.TORRENTS -> "No torrents yet"
+            else -> "No matching downloads"
+        }
+        val message = when {
+            !hasAny -> "Files and torrents you download appear here. Use Add to start a download or open a .torrent file."
+            query.isNotBlank() -> "Try a different file name, link, or category."
+            filter == DownloadFilter.ACTIVE -> "Downloads that are running or queued appear here."
+            filter == DownloadFilter.QUEUED -> "Downloads waiting for a free queue slot appear here."
+            filter == DownloadFilter.COMPLETED -> "Finished downloads appear here."
+            filter == DownloadFilter.FAILED -> "Downloads that stopped with an error appear here."
+            filter == DownloadFilter.PAUSED -> "Paused downloads appear here."
+            filter == DownloadFilter.TORRENTS -> "Magnet links and .torrent files you add appear here."
+            else -> "Try a different search or file type."
+        }
+        SkinkStateView(
+            kind = UiStateKind.EMPTY,
+            title = title,
+            message = message,
+            primaryActionLabel = if (hasAny && filtered) "Show all downloads" else "Add download",
+            onPrimaryAction = if (hasAny && filtered) onClearFilters else onAddDownload,
+            modifier = modifier
+        )
+        return
+    }
+
+    if (BuildConfig.DEBUG) {
+        DownloadListKeys.requireUnique(
+            filteredRecords.map { DownloadListKeys.forDownload(it.id) } +
+                filteredTorrents.map { DownloadListKeys.forTorrent(it.id) }
+        )
+    }
+    LazyColumn(modifier = modifier) {
+        val showBothHeaders = filter == DownloadFilter.ALL && filteredRecords.isNotEmpty() && filteredTorrents.isNotEmpty()
+        if (filteredRecords.isNotEmpty()) {
+            if (showBothHeaders) {
+                item(key = "header-downloads") {
+                    Text(
+                        "Files",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.sm)
+                    )
+                }
+            }
+            items(filteredRecords, key = { DownloadListKeys.forDownload(it.id) }) { rec ->
+                val key = DownloadListKeys.forDownload(rec.id)
+                DownloadRowItem(
+                    record = rec,
+                    displayName = displayName(rec),
+                    selectionMode = selectionMode,
+                    isSelected = key in selectedKeys,
+                    isCurrent = detailKey == key,
+                    onClick = { onRowClick(key) },
+                    onLongClick = { onRowLongClick(key) },
+                    onPause = { onPauseDownload(rec.id) },
+                    onResume = { onResumeDownload(rec) },
+                    onOpenWith = { onOpenWith(rec) },
+                    onShare = { onShare(rec) },
+                    onCopyLink = { onCopyLink(rec) },
+                    onRemoveFromList = { onRemoveFromList(rec) },
+                    onRequestDelete = { onRequestDeleteFile(rec) },
+                    onRename = { onRenameDownload(rec) },
+                    onOpenSourcePage = { onOpenSourcePage(rec.request.refreshTarget.ifBlank { rec.url }) }
+                )
+                HorizontalDivider(color = SkinkThemeTokens.semantic.divider)
+            }
+        }
+        if (filteredTorrents.isNotEmpty()) {
+            if (showBothHeaders) {
+                item(key = "header-torrents") {
+                    Text(
+                        "Torrents",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.sm)
+                    )
+                }
+            }
+            items(filteredTorrents, key = { DownloadListKeys.forTorrent(it.id) }) { torrent ->
+                val key = DownloadListKeys.forTorrent(torrent.id)
+                TorrentRowItem(
+                    torrent = torrent,
+                    selectionMode = selectionMode,
+                    isSelected = key in selectedKeys,
+                    isCurrent = detailKey == key,
+                    onClick = { onRowClick(key) },
+                    onLongClick = { onRowLongClick(key) },
+                    onPause = { onPauseTorrent(torrent.id) },
+                    onResume = { onResumeTorrent(torrent.id) },
+                    onRecheck = { onRecheckTorrent(torrent.id) },
+                    onRequestRemove = { onRequestRemoveTorrent(torrent) }
+                )
+                HorizontalDivider(color = SkinkThemeTokens.semantic.divider)
+            }
+        }
+    }
+}
+
+
+private data class SwipeRowAction(
+    val label: String,
+    val icon: ImageVector,
+    val color: Color,
+    val onClick: () -> Unit
+)
+
+@Composable
+private fun SwipeActionRow(
+    action: SwipeRowAction?,
+    content: @Composable () -> Unit
+) {
+    var offsetX by remember(action?.label) { mutableStateOf(0f) }
+    Box(modifier = Modifier.fillMaxWidth()) {
+        if (action != null && offsetX < -4f) {
+            Row(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(action.color.copy(alpha = 0.16f))
+                    .padding(horizontal = SkinkSpacing.lg),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(action.icon, contentDescription = null, tint = action.color, modifier = Modifier.size(SkinkSizes.iconSm))
+                Spacer(Modifier.width(SkinkSpacing.xs))
+                Text(action.label, style = MaterialTheme.typography.labelLarge, color = action.color)
+            }
+        }
+        Box(
+            modifier = Modifier
+                .graphicsLayer { translationX = offsetX }
+                .pointerInput(action?.label) {
+                    if (action == null) return@pointerInput
+                    detectHorizontalDragGestures(
+                        onDragStart = { offsetX = 0f },
+                        onHorizontalDrag = { change, dragAmount ->
+                            if (dragAmount < 0f || offsetX < 0f) {
+                                change.consume()
+                                offsetX = (offsetX + dragAmount).coerceIn(-140f, 0f)
+                            }
+                        },
+                        onDragEnd = {
+                            if (offsetX <= -96f) action.onClick()
+                            offsetX = 0f
+                        },
+                        onDragCancel = { offsetX = 0f }
+                    )
+                }
+        ) {
+            content()
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DownloadRowItem(
+    record: DownloadRecord,
+    displayName: String,
+    selectionMode: Boolean,
+    isSelected: Boolean,
+    isCurrent: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onOpenWith: () -> Unit,
+    onShare: () -> Unit,
+    onCopyLink: () -> Unit,
+    onRemoveFromList: () -> Unit,
+    onRequestDelete: () -> Unit,
+    onRename: () -> Unit,
+    onOpenSourcePage: () -> Unit
+) {
+    var showMenu by remember { mutableStateOf(false) }
+    val fraction = if (record.totalBytes > 0) {
+        (record.completedBytes.toFloat() / record.totalBytes.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+    val remaining = if (record.totalBytes > 0) (record.totalBytes - record.completedBytes).coerceAtLeast(0L) else -1L
+    val etaSeconds = if (record.status == DownloadStatus.DOWNLOADING && record.speedBytesPerSec > 0.0 && remaining > 0) {
+        (remaining / record.speedBytesPerSec).toLong()
+    } else -1L
+
+    val swipeAction = if (selectionMode) null else when {
+        record.status.isActive -> SwipeRowAction("Pause", Icons.Rounded.Pause, MaterialTheme.colorScheme.primary) { onPause() }
+        record.status == DownloadStatus.PAUSED || record.status == DownloadStatus.FAILED ->
+            SwipeRowAction("Resume", Icons.Rounded.PlayArrow, MaterialTheme.colorScheme.primary) { onResume() }
+        record.status == DownloadStatus.COMPLETED ->
+            SwipeRowAction("Share", Icons.Rounded.Share, MaterialTheme.colorScheme.tertiary) { onShare() }
+        else -> null
+    }
+    SwipeActionRow(swipeAction) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .background(
+                if (isCurrent) MaterialTheme.colorScheme.surfaceContainerLow
+                else MaterialTheme.colorScheme.background
+            )
+            .semantics { selected = isSelected || isCurrent }
+            .padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.md),
+        verticalAlignment = Alignment.Top
+    ) {
+        if (selectionMode) {
+            Icon(
+                imageVector = if (isSelected) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
+                contentDescription = if (isSelected) "Selected" else "Not selected",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(top = SkinkSpacing.xs).size(SkinkSizes.iconMd)
+            )
+            Spacer(Modifier.width(SkinkSpacing.sm))
+        }
+        Box(
+            modifier = Modifier
+                .size(SkinkSizes.iconTile)
+                .clip(SkinkShapes.medium)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                downloadCategoryIcon(record.category),
+                contentDescription = "${record.category} file",
+                modifier = Modifier.size(SkinkSizes.iconSm),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(Modifier.width(SkinkSpacing.md))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = displayName,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(SkinkSpacing.xxs))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                SkinkDownloadStatusBadge(record.status)
+                Spacer(Modifier.width(SkinkSpacing.sm))
+                if (record.status == DownloadStatus.QUEUED || record.status == DownloadStatus.CONNECTING) {
+                    Text(
+                        if (record.totalBytes > 0) "${formatBytes(record.completedBytes)} of ${formatBytes(record.totalBytes)}"
+                        else "Preparing download",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SkinkThemeTokens.semantic.mutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Spacer(Modifier.height(SkinkSpacing.xxs))
+            Text(
+                text = buildString {
+                    val sizePart = if (record.totalBytes > 0) {
+                        "${formatBytes(record.completedBytes)} of ${formatBytes(record.totalBytes)}"
+                    } else formatBytes(record.completedBytes)
+                    append(sizePart)
+                    if (record.status == DownloadStatus.DOWNLOADING) {
+                        append(" · ${formatSpeed(record.speedBytesPerSec)}")
+                        if (etaSeconds >= 0) append(" · ${formatEta(etaSeconds)} left")
+                    } else if (record.totalBytes > 0 && record.status != DownloadStatus.COMPLETED) {
+                        append(" · ${formatPercent(fraction)}")
+                    }
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = SkinkThemeTokens.semantic.mutedText,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (record.totalBytes > 0 && (record.status.isActive || record.status == DownloadStatus.PAUSED)) {
+                Spacer(Modifier.height(SkinkSpacing.xs))
+                SkinkProgressBar(progress = fraction, color = downloadStatusColor(record.status))
+            } else if (record.status == DownloadStatus.CONNECTING && record.totalBytes <= 0) {
+                Spacer(Modifier.height(SkinkSpacing.xs))
+                SkinkProgressBar(progress = null)
+            }
+            if (record.status == DownloadStatus.FAILED && record.errorMessage.isNotBlank()) {
+                Spacer(Modifier.height(SkinkSpacing.xs))
+                Row(verticalAlignment = Alignment.Top) {
+                    Icon(
+                        Icons.Rounded.ErrorOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(top = SkinkSpacing.xxs).size(SkinkSizes.iconXs)
+                    )
+                    Spacer(Modifier.width(SkinkSpacing.xs))
+                    Text(
+                        humanReadableError(record.errorMessage),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                TextButton(
+                    onClick = onOpenSourcePage,
+                    modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                ) {
+                    Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(SkinkSizes.iconSm))
+                    Spacer(Modifier.width(SkinkSpacing.xs))
+                    Text("Refresh link")
+                }
+            }
+        }
+        if (!selectionMode) {
+            Spacer(Modifier.width(SkinkSpacing.xs))
+            when {
+                record.status.isActive -> SkinkTouchIconButton(
+                    icon = Icons.Rounded.Pause,
+                    contentDescription = "Pause $displayName",
+                    onClick = onPause
+                )
+                record.status == DownloadStatus.PAUSED || record.status == DownloadStatus.FAILED ||
+                    record.status == DownloadStatus.CANCELED -> SkinkTouchIconButton(
+                    icon = Icons.Rounded.PlayArrow,
+                    contentDescription = if (record.status == DownloadStatus.FAILED) "Retry $displayName" else "Resume $displayName",
+                    onClick = onResume
+                )
+                else -> Box {
+                    SkinkTouchIconButton(
+                        icon = Icons.Rounded.MoreVert,
+                        contentDescription = "Actions for $displayName",
+                        onClick = { showMenu = true }
+                    )
+                    DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Open with") },
+                            leadingIcon = { Icon(Icons.Rounded.OpenInNew, null) },
+                            onClick = { showMenu = false; onOpenWith() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Share") },
+                            leadingIcon = { Icon(Icons.Rounded.Share, null) },
+                            onClick = { showMenu = false; onShare() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Copy link") },
+                            leadingIcon = { Icon(Icons.Rounded.ContentCopy, null) },
+                            onClick = { showMenu = false; onCopyLink() }
+                        )
+                        if (record.status == DownloadStatus.COMPLETED) {
+                            DropdownMenuItem(
+                                text = { Text("Rename") },
+                                leadingIcon = { Icon(Icons.Rounded.Edit, null) },
+                                onClick = { showMenu = false; onRename() }
+                            )
+                        }
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text("Remove from list") },
+                            leadingIcon = { Icon(Icons.Rounded.Cancel, null) },
+                            onClick = { showMenu = false; onRemoveFromList() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Delete file") },
+                            leadingIcon = { Icon(Icons.Rounded.Delete, null) },
+                            onClick = { showMenu = false; onRequestDelete() }
+                        )
+                    }
+                }
+            }
+        }
+    }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TorrentRowItem(
+    torrent: TorrentItemState,
+    selectionMode: Boolean,
+    isSelected: Boolean,
+    isCurrent: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onRecheck: () -> Unit,
+    onRequestRemove: () -> Unit
+) {
+    var showMenu by remember { mutableStateOf(false) }
+    val fraction = if (torrent.totalBytes > 0) {
+        (torrent.downloadedBytes.toFloat() / torrent.totalBytes.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+
+    val swipeAction = if (selectionMode) null else if (torrent.status.isActive) {
+        SwipeRowAction("Pause", Icons.Rounded.Pause, MaterialTheme.colorScheme.primary) { onPause() }
+    } else {
+        SwipeRowAction("Resume", Icons.Rounded.PlayArrow, MaterialTheme.colorScheme.primary) { onResume() }
+    }
+    SwipeActionRow(swipeAction) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .background(
+                if (isCurrent) MaterialTheme.colorScheme.surfaceContainerLow
+                else MaterialTheme.colorScheme.background
+            )
+            .semantics { selected = isSelected || isCurrent }
+            .padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.md),
+        verticalAlignment = Alignment.Top
+    ) {
+        if (selectionMode) {
+            Icon(
+                imageVector = if (isSelected) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
+                contentDescription = if (isSelected) "Selected" else "Not selected",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(top = SkinkSpacing.xs).size(SkinkSizes.iconMd)
+            )
+            Spacer(Modifier.width(SkinkSpacing.sm))
+        }
+        Box(
+            modifier = Modifier
+                .size(SkinkSizes.iconTile)
+                .clip(SkinkShapes.medium)
+                .background(MaterialTheme.colorScheme.secondaryContainer),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                Icons.Rounded.SwapVert,
+                contentDescription = "Torrent",
+                modifier = Modifier.size(SkinkSizes.iconSm),
+                tint = MaterialTheme.colorScheme.onSecondaryContainer
+            )
+        }
+        Spacer(Modifier.width(SkinkSpacing.md))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = torrent.name,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(SkinkSpacing.xxs))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                SkinkDownloadStatusBadge(torrent.status)
+                if (torrent.sequential) {
+                    Spacer(Modifier.width(SkinkSpacing.sm))
+                    Text(
+                        "Sequential",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SkinkThemeTokens.semantic.mutedText
+                    )
+                }
+            }
+            Spacer(Modifier.height(SkinkSpacing.xxs))
+            Text(
+                text = buildString {
+                    if (torrent.totalBytes > 0) {
+                        append("${formatBytes(torrent.downloadedBytes)} of ${formatBytes(torrent.totalBytes)}")
+                    } else {
+                        append(if (torrent.status == DownloadStatus.CONNECTING) "Resolving magnet metadata" else "Waiting for metadata")
+                    }
+                    if (torrent.downloadRateBps > 0 || torrent.uploadRateBps > 0) {
+                        append(" · ↓ ${formatSpeed(torrent.downloadRateBps.toDouble())}")
+                        append(" ↑ ${formatSpeed(torrent.uploadRateBps.toDouble())}")
+                    }
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = SkinkThemeTokens.semantic.mutedText,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(SkinkSpacing.xxs))
+            Text(
+                text = "Peers ${torrent.numPeers} · Seeds ${torrent.numSeeds} · Ratio ${String.format(Locale.US, "%.2f", torrent.ratio)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = SkinkThemeTokens.semantic.mutedText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (torrent.totalBytes > 0) {
+                Spacer(Modifier.height(SkinkSpacing.xs))
+                SkinkProgressBar(progress = fraction, color = downloadStatusColor(torrent.status))
+            } else if (torrent.status == DownloadStatus.CONNECTING) {
+                Spacer(Modifier.height(SkinkSpacing.xs))
+                SkinkProgressBar(progress = null)
+            }
+            if (torrent.status == DownloadStatus.FAILED && torrent.errorMessage.isNotBlank()) {
+                Spacer(Modifier.height(SkinkSpacing.xs))
+                Text(
+                    humanReadableError(torrent.errorMessage),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (!selectionMode) {
+            Spacer(Modifier.width(SkinkSpacing.xs))
+            val showQuickAction = torrent.status.isActive ||
+                torrent.status == DownloadStatus.PAUSED || torrent.status == DownloadStatus.FAILED
+            if (showQuickAction) {
+                if (torrent.status.isActive) {
+                    SkinkTouchIconButton(
+                        icon = Icons.Rounded.Pause,
+                        contentDescription = "Pause ${torrent.name}",
+                        onClick = onPause
+                    )
+                } else {
+                    SkinkTouchIconButton(
+                        icon = Icons.Rounded.PlayArrow,
+                        contentDescription = "Resume ${torrent.name}",
+                        onClick = onResume
+                    )
+                }
+            }
+            Box {
+                SkinkTouchIconButton(
+                    icon = Icons.Rounded.MoreVert,
+                    contentDescription = "Actions for ${torrent.name}",
+                    onClick = { showMenu = true }
+                )
+                DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Recheck") },
+                        leadingIcon = { Icon(Icons.Rounded.Refresh, null) },
+                        onClick = { showMenu = false; onRecheck() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Remove torrent") },
+                        leadingIcon = { Icon(Icons.Rounded.Delete, null) },
+                        onClick = { showMenu = false; onRequestRemove() }
+                    )
+                }
+            }
+        }
+    }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun QueueManagementScreen(
+    queueNames: List<String>,
+    getQueueConcurrency: (String) -> Int,
+    isQueueEnabled: (String) -> Boolean,
+    onSetQueueConcurrency: (String, Int) -> Unit,
+    onSetQueueEnabled: (String, Boolean) -> Unit,
+    meteredPolicy: MeteredNetworkPolicy,
+    onSetMeteredPolicy: (MeteredNetworkPolicy) -> Unit,
+    alternateSpeedLimitBps: Long,
+    onOpenSpeedLimit: () -> Unit,
+    onBack: () -> Unit
+) {
+    var addedQueues by remember { mutableStateOf(listOf<String>()) }
+    var showAddQueue by remember { mutableStateOf(false) }
+    var newQueueName by remember { mutableStateOf("") }
+    val allQueues = (queueNames + addedQueues).distinct().sorted()
 
     SkinkFullScreenScaffold(
-        title = "Add download",
+        title = "Queues",
         onBack = onBack,
         actions = {
             SkinkTouchIconButton(
-                icon = Icons.Rounded.Tune,
-                contentDescription = "Advanced options",
-                onClick = { showAdvanced = !showAdvanced }
+                icon = Icons.Rounded.Add,
+                contentDescription = "Add queue",
+                onClick = { newQueueName = ""; showAddQueue = true }
             )
         }
     ) { padding ->
@@ -664,175 +1744,151 @@ private fun AddDownloadScreen(
                 .fillMaxSize()
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
-                .padding(SkinkSpacing.lg),
-            verticalArrangement = Arrangement.spacedBy(SkinkSpacing.md)
+                .padding(bottom = SkinkSpacing.xxl)
         ) {
-            OutlinedTextField(
-                value = url,
-                onValueChange = { url = it },
-                label = { Text("Link or magnet URI") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+            SkinkSectionHeader("Metered networks")
+            Text(
+                "Controls how downloads behave on mobile data. Wi-Fi and other unmetered networks are not affected.",
+                style = MaterialTheme.typography.bodySmall,
+                color = SkinkThemeTokens.semantic.mutedText,
+                modifier = Modifier.padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.xs)
+            )
+            SkinkChoiceChips(
+                options = listOf(
+                    MeteredNetworkPolicy.ALLOW to "Allow",
+                    MeteredNetworkPolicy.HOLD_NEW to "Hold new",
+                    MeteredNetworkPolicy.PAUSE_ACTIVE to "Pause active"
+                ),
+                selected = meteredPolicy,
+                onSelect = onSetMeteredPolicy,
+                modifier = Modifier.padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.xs)
+            )
+            Text(
+                when (meteredPolicy) {
+                    MeteredNetworkPolicy.ALLOW -> "Downloads continue on mobile data."
+                    MeteredNetworkPolicy.HOLD_NEW -> "New downloads wait for an unmetered network."
+                    MeteredNetworkPolicy.PAUSE_ACTIVE -> "Active downloads pause on mobile data and resume when the network is unmetered."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = SkinkThemeTokens.semantic.mutedText,
+                modifier = Modifier.padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.xs)
             )
 
-            if (url.startsWith("magnet:?", ignoreCase = true)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = sequential, onCheckedChange = { sequential = it })
-                    Text("Sequential download", style = MaterialTheme.typography.bodyMedium)
+            SkinkSectionDivider(modifier = Modifier.padding(top = SkinkSpacing.sm))
+            SkinkSectionHeader("Speed")
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.sm),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Alternate speed limit", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        if (alternateSpeedLimitBps > 0) formatSpeed(alternateSpeedLimitBps.toDouble()) else "Unlimited",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SkinkThemeTokens.semantic.mutedText
+                    )
                 }
-                Text(
-                    "Peers in the swarm can see your IP address.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = SkinkThemeTokens.semantic.warning
-                )
-            } else if (showAdvanced) {
-                SkinkSectionHeader("Advanced options")
-                OutlinedTextField(
-                    value = segments,
-                    onValueChange = { segments = it.filter(Char::isDigit) },
-                    label = { Text("Connections (1 to 32)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = speedLimitKib,
-                    onValueChange = { speedLimitKib = it.filter(Char::isDigit) },
-                    label = { Text("Speed limit (KiB/s, 0 for unlimited)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = proxyUrl,
-                    onValueChange = { proxyUrl = it },
-                    label = { Text("Proxy URL (optional)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = checksum,
-                    onValueChange = { checksum = it },
-                    label = { Text("Expected SHA-256 (optional)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = queueName,
-                    onValueChange = { queueName = it },
-                    label = { Text("Queue name (default Main)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = priorityText,
-                    onValueChange = { priorityText = it.filter { ch -> ch.isDigit() || ch == '-' }.take(4) },
-                    label = { Text("Priority (-100 to 100)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = sessionLimitMib,
-                    onValueChange = { sessionLimitMib = it.filter(Char::isDigit) },
-                    label = { Text("Session data limit (MiB, 0 unlimited)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = openWithPackage,
-                    onValueChange = { openWithPackage = it },
-                    label = { Text("Open with app package after completion (optional)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = overwriteExisting, onCheckedChange = { overwriteExisting = it })
-                    Text("Overwrite existing file", style = MaterialTheme.typography.bodyMedium)
-                }
+                OutlinedButton(
+                    onClick = onOpenSpeedLimit,
+                    modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                ) { Text("Change") }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(SkinkSpacing.sm)
-            ) {
-                Button(
-                    onClick = {
-                        val trimmed = url.trim()
-                        if (trimmed.startsWith("magnet:?", true)) {
-                            onStartMagnet(trimmed, sequential)
-                        } else if (trimmed.startsWith("http://") || trimmed.startsWith("https://") || trimmed.startsWith("ftp://")) {
-                            onStartHttp(
-                                DownloadRequest(
-                                    url = trimmed,
-                                    segments = segments.toIntOrNull()?.coerceIn(1, 32) ?: 8,
-                                    speedLimitBytesPerSecond = (speedLimitKib.toLongOrNull() ?: 0L) * 1024L,
-                                    proxyUrl = proxyUrl.trim(),
-                                    expectedChecksum = checksum.trim(),
-                                    queueName = queueName.trim().ifBlank { "Main" },
-                                    priority = priorityText.toIntOrNull()?.coerceIn(-100, 100) ?: 0,
-                                    fileConflictPolicy = if (overwriteExisting) FileConflictPolicy.OVERWRITE else FileConflictPolicy.AUTO_RENAME,
-                                    sessionDataLimitBytes = (sessionLimitMib.toLongOrNull() ?: 0L) * 1024L * 1024L,
-                                    completionIntentPackage = openWithPackage.trim()
+            SkinkSectionDivider(modifier = Modifier.padding(top = SkinkSpacing.sm))
+            SkinkSectionHeader("Queues")
+            Text(
+                "Max active is the number of downloads this queue can run at the same time. 0 means unlimited. Disabled queues keep waiting items.",
+                style = MaterialTheme.typography.bodySmall,
+                color = SkinkThemeTokens.semantic.mutedText,
+                modifier = Modifier.padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.xs)
+            )
+            allQueues.forEach { name ->
+                val concurrency = getQueueConcurrency(name)
+                val enabled = isQueueEnabled(name)
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = SkinkShapes.medium,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.xs)
+                ) {
+                    Column(modifier = Modifier.padding(SkinkSpacing.md)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(name, style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    if (enabled) "Enabled" else "Disabled",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SkinkThemeTokens.semantic.mutedText
                                 )
+                            }
+                            Switch(checked = enabled, onCheckedChange = { onSetQueueEnabled(name, it) })
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = SkinkSpacing.sm),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Max active", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    if (concurrency == 0) "Unlimited" else concurrency.toString(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SkinkThemeTokens.semantic.mutedText
+                                )
+                            }
+                            SkinkNumberStepper(
+                                value = concurrency,
+                                onValueChange = { onSetQueueConcurrency(name, it.coerceIn(0, 64)) },
+                                range = 0..64,
+                                valueLabel = if (concurrency == 0) "∞" else concurrency.toString()
                             )
                         }
-                    },
-                    enabled = url.isNotBlank(),
-                    modifier = Modifier.weight(1f).sizeIn(minHeight = SkinkSpacing.touchTargetMin)
-                ) {
-                    Text("Start")
-                }
-                TextButton(
-                    onClick = onPickTorrentFile,
-                    modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
-                ) {
-                    Text("Open .torrent")
+                    }
                 }
             }
+            Spacer(Modifier.height(SkinkSpacing.sm))
+            OutlinedButton(
+                onClick = { newQueueName = ""; showAddQueue = true },
+                modifier = Modifier
+                    .padding(horizontal = SkinkSpacing.lg)
+                    .sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+            ) { Text("Add queue") }
         }
     }
-}
 
-private fun formatDownloadMeta(rec: DownloadRecord): String {
-    val stateLabel = rec.status.name.lowercase().replaceFirstChar { it.uppercase() }
-    val sizePart = if (rec.totalBytes > 0) {
-        "${formatBytes(rec.completedBytes)} of ${formatBytes(rec.totalBytes)}"
-    } else {
-        formatBytes(rec.completedBytes)
+    if (showAddQueue) {
+        AlertDialog(
+            onDismissRequest = { showAddQueue = false },
+            title = { Text("Add queue") },
+            text = {
+                OutlinedTextField(
+                    value = newQueueName,
+                    onValueChange = { newQueueName = it },
+                    label = { Text("Queue name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = newQueueName.trim().isNotBlank() && newQueueName.trim() !in allQueues,
+                    onClick = {
+                        val name = newQueueName.trim()
+                        addedQueues = addedQueues + name
+                        onSetQueueConcurrency(name, 0)
+                        onSetQueueEnabled(name, true)
+                        showAddQueue = false
+                    },
+                    modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                ) { Text("Add") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showAddQueue = false },
+                    modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                ) { Text("Cancel") }
+            }
+        )
     }
-    val speedBps = rec.speedBytesPerSec
-    val speedPart = if (rec.status == DownloadStatus.DOWNLOADING && speedBps > 0.0) {
-        " · ${formatBytes(speedBps.toLong())}/s"
-    } else ""
-    val etaPart = if (rec.status == DownloadStatus.DOWNLOADING && speedBps > 0.0 && rec.totalBytes > rec.completedBytes) {
-        val secs = ((rec.totalBytes - rec.completedBytes) / speedBps).toLong()
-        " · ${formatEta(secs)} left"
-    } else ""
-    return "$stateLabel · $sizePart$speedPart$etaPart"
-}
-
-private fun formatTorrentMeta(t: TorrentItemState): String {
-    val stateLabel = t.status.name.lowercase().replaceFirstChar { it.uppercase() }
-    val sizePart = "${formatBytes(t.downloadedBytes)} of ${formatBytes(t.totalBytes)}"
-    val speedPart = if (t.status == DownloadStatus.DOWNLOADING && t.downloadRateBps > 0) {
-        " · ${formatBytes(t.downloadRateBps.toLong())}/s"
-    } else ""
-    val etaPart = if (t.status == DownloadStatus.DOWNLOADING && t.downloadRateBps > 0 && t.totalBytes > t.downloadedBytes) {
-        " · ${formatEta((t.totalBytes - t.downloadedBytes) / t.downloadRateBps)} left"
-    } else ""
-    return "Torrent · $stateLabel · $sizePart$speedPart$etaPart · Ratio ${"%.2f".format(t.ratio)}"
-}
-
-private fun formatBytes(bytes: Long): String {
-    if (bytes < 1024) return "$bytes B"
-    val kb = bytes / 1024.0
-    if (kb < 1024) return "%.1f KiB".format(kb)
-    val mb = kb / 1024.0
-    if (mb < 1024) return "%.1f MiB".format(mb)
-    return "%.2f GiB".format(mb / 1024.0)
-}
-
-private fun formatEta(seconds: Long): String {
-    if (seconds < 60) return "${seconds}s"
-    val mins = seconds / 60
-    if (mins < 60) return "${mins}m ${seconds % 60}s"
-    return "${mins / 60}h ${mins % 60}m"
 }

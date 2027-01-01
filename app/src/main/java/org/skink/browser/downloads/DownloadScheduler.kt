@@ -29,7 +29,8 @@ class DownloadScheduler(
         put("Main", true)
     }
     private val pending = mutableListOf<DownloadRequest>()
-    @Volatile var meteredPolicy: MeteredNetworkPolicy = MeteredNetworkPolicy.ALLOW
+    @Volatile private var meteredPolicyState: MeteredNetworkPolicy = MeteredNetworkPolicy.ALLOW
+    val meteredPolicy: MeteredNetworkPolicy get() = meteredPolicyState
     @Volatile var isNetworkMetered: Boolean = false
 
     init {
@@ -41,7 +42,7 @@ class DownloadScheduler(
                 queueConcurrency[q.name] = q.concurrency.coerceIn(0, 64)
                 queueEnabled[q.name] = q.enabled
             }
-            MeteredNetworkPolicy.entries.firstOrNull { it.name == state.meteredPolicy }?.let { meteredPolicy = it }
+            MeteredNetworkPolicy.entries.firstOrNull { it.name == state.meteredPolicy }?.let { meteredPolicyState = it }
             pending.addAll(state.pending.filterNot { it.isPrivateTab })
             pending.sortByDescending { it.priority }
             dispatchDue()
@@ -87,6 +88,19 @@ class DownloadScheduler(
         }
         persist()
     }
+
+    fun setMeteredPolicy(policy: MeteredNetworkPolicy) {
+        meteredPolicyState = policy
+        if (policy == MeteredNetworkPolicy.PAUSE_ACTIVE && isNetworkMetered) {
+            engine.records.value.filter { it.status.isActive }.forEach { engine.pause(it.id) }
+        }
+        if (!isNetworkMetered || policy == MeteredNetworkPolicy.ALLOW) {
+            dispatchDue()
+        }
+        persist()
+    }
+
+    fun pendingCount(): Int = synchronized(this) { pending.size }
 
     @Synchronized
     fun schedule(request: DownloadRequest) {

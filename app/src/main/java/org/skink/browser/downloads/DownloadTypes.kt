@@ -173,7 +173,13 @@ data class DownloadRecord(
     val segments: List<SegmentInfo> = emptyList(),
     val request: DownloadRequest,
     val errorMessage: String = "",
-    val displayName: String = ""
+    val displayName: String = "",
+    val mimeType: String = "",
+    val httpStatusCode: Int = 0,
+    val serverFileName: String = "",
+    val completedAtMs: Long = 0L,
+    val retryCount: Int = 0,
+    val actualChecksum: String = ""
 )
 
 object DownloadCategories {

@@ -48,6 +48,9 @@ data class SiteSettingEntry(
 )
 
 @Serializable
+enum class TabGroupColor { BLUE, GREEN, ORANGE, PURPLE, RED, TEAL }
+
+@Serializable
 data class SavedTab(
     val id: String,
     val url: String,
@@ -55,6 +58,8 @@ data class SavedTab(
     val isPrivate: Boolean = false,
     val desktopMode: Boolean = false,
     val groupName: String? = null,
+    val groupColor: TabGroupColor? = null,
+    val pinned: Boolean = false,
     val lastActiveAtMs: Long = System.currentTimeMillis(),
     val sessionStateJson: String? = null
 )
@@ -76,6 +81,9 @@ enum class HttpsOnlyOption { OFF, PRIVATE_ONLY, ALL }
 enum class DohOption { OFF, CLOUDFLARE, QUAD9, GOOGLE, CUSTOM }
 
 @Serializable
+enum class ToolbarShortcut { NONE, DOWNLOADS, BOOKMARKS, TABS, EXTENSIONS }
+
+@Serializable
 data class BrowserSettings(
     val searchSuggestionsEnabled: Boolean = true,
     val trackingProtectionEnabled: Boolean = true,
@@ -88,6 +96,9 @@ data class BrowserSettings(
         SearchEngineEntry("Wikipedia", "https://en.wikipedia.org/wiki/Special:Search?search=%s")
     ),
     val bottomToolbar: Boolean = true,
+    val allowDynamicColor: Boolean = true,
+    val toolbarShortcut: ToolbarShortcut = ToolbarShortcut.NONE,
+    val tabLayoutGrid: Boolean = true,
     val pullToRefreshEnabled: Boolean = true,
     val httpsOnly: HttpsOnlyOption = HttpsOnlyOption.PRIVATE_ONLY,
     val dohOption: DohOption = DohOption.OFF,
@@ -101,6 +112,19 @@ data class BrowserSettings(
     val textScalePercent: Int = 100,
     val onboardingCompleted: Boolean = false,
     val showStartPageShortcuts: Boolean = true,
+    val showNtpFrequentlyVisited: Boolean = true,
+    val showNtpBookmarks: Boolean = true,
+    val showBookmarksBar: Boolean = true,
+    val showNtpRecentDownloads: Boolean = true,
+    val showNtpRecentlyClosed: Boolean = true,
+    val askBeforeAddingTorrent: Boolean = true,
+    val torrentUploadOnlyOnUnmetered: Boolean = true,
+    val torrentStopSeedingRatio: Float = 1.0f,
+    val torrentMaxConnections: Int = 100,
+    val torrentMoveCompletedToDir: String = "",
+    val downloadTreeUri: String = "",
+    val downloadFolderLabel: String = "",
+    val downloadFolderPrompted: Boolean = false,
     val startShortcuts: List<StartShortcut> = listOf(
         StartShortcut("DuckDuckGo", "https://duckduckgo.com"),
         StartShortcut("Wikipedia", "https://en.wikipedia.org"),
@@ -138,13 +162,9 @@ class BrowserStorage(context: Context) {
     fun loadSiteSettings(): List<SiteSettingEntry> = readOrDefault(siteSettingsFile, emptyList())
     fun saveSiteSettings(items: List<SiteSettingEntry>) = writeAtomic(siteSettingsFile, items)
 
-    fun loadSession(): SavedSession = readOrDefault(sessionFile, SavedSession())
+    fun loadSession(): SavedSession = sanitizeSavedSession(readOrDefault(sessionFile, SavedSession()))
     fun saveSession(session: SavedSession) {
-        val publicOnly = session.tabs.filterNot { it.isPrivate }
-        val activeId = publicOnly.firstOrNull { it.id == session.activeTabId }?.id
-            ?: publicOnly.firstOrNull()?.id
-        val closedPublic = session.recentlyClosed.filterNot { it.isPrivate }.take(20)
-        writeAtomic(sessionFile, SavedSession(publicOnly, activeId, closedPublic))
+        writeAtomic(sessionFile, sanitizeSavedSession(session))
     }
 
     fun loadSettings(): BrowserSettings = readOrDefault(settingsFile, BrowserSettings())
@@ -181,4 +201,17 @@ class BrowserStorage(context: Context) {
             tmp.delete()
         }
     }
+}
+
+private fun sanitizeSavedSession(session: SavedSession): SavedSession {
+    val publicTabs = session.tabs
+        .filterNot { it.isPrivate }
+        .distinctBy { it.id }
+    val activeId = publicTabs.firstOrNull { it.id == session.activeTabId }?.id
+        ?: publicTabs.firstOrNull()?.id
+    val closedPublic = session.recentlyClosed
+        .filterNot { it.isPrivate }
+        .distinctBy { it.id }
+        .take(20)
+    return SavedSession(publicTabs, activeId, closedPublic)
 }

@@ -30,7 +30,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import org.junit.Rule
@@ -39,14 +42,22 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.skink.browser.browser.BrowserUiState
+import org.skink.browser.browser.TabUiState
+import org.skink.browser.data.BookmarkEntry
 import org.skink.browser.data.BrowserSettings
 import org.skink.browser.data.DarkModeOption
+import org.skink.browser.data.HistoryEntry
+import org.skink.browser.data.SavedTab
 import org.skink.browser.downloads.DownloadRecord
 import org.skink.browser.downloads.DownloadRequest
 import org.skink.browser.downloads.DownloadStatus
 import org.skink.browser.torrent.TorrentItemState
+import org.skink.browser.ui.adaptive.skinkWindowInfoFor
 import org.skink.browser.ui.screens.DownloadsScreen
+import org.skink.browser.ui.screens.NewTabPage
 import org.skink.browser.ui.screens.SettingsScreen
+import org.skink.browser.ui.screens.TabSwitcherScreen
 import org.skink.browser.ui.theme.SkinkTheme
 import java.io.File
 
@@ -99,22 +110,22 @@ class UiScreenshotTest {
     @Test
     fun downloads_light() {
         renderAndAssert("downloads_light.png", DarkModeOption.LIGHT, 1.0f, { SampleDownloads() }) {
-            composeRule.onNodeWithText("Downloads").assertIsDisplayed()
-            composeRule.onNodeWithText("Refresh link").assertIsDisplayed()
+            composeRule.onAllNodesWithText("Downloads").onFirst().assertIsDisplayed()
+            composeRule.onAllNodesWithText("Refresh link").onFirst().assertIsDisplayed()
         }
     }
 
     @Test
     fun downloads_dark() {
         renderAndAssert("downloads_dark.png", DarkModeOption.DARK, 1.0f, { SampleDownloads() }) {
-            composeRule.onNodeWithText("Downloads").assertIsDisplayed()
+            composeRule.onAllNodesWithText("Downloads").onFirst().assertIsDisplayed()
         }
     }
 
     @Test
     fun downloads_200pct() {
         renderAndAssert("downloads_200pct.png", DarkModeOption.LIGHT, 2.0f, { SampleDownloads() }) {
-            composeRule.onNodeWithText("Downloads").assertIsDisplayed()
+            composeRule.onAllNodesWithText("Downloads").onFirst().assertIsDisplayed()
         }
     }
 
@@ -122,7 +133,9 @@ class UiScreenshotTest {
     fun settings_light() {
         renderAndAssert("settings_light.png", DarkModeOption.LIGHT, 1.0f, { SampleSettings() }) {
             composeRule.onNodeWithText("Settings").assertIsDisplayed()
-            composeRule.onNodeWithText("Bottom address bar").assertIsDisplayed()
+            composeRule.onNodeWithText("Appearance").performClick()
+            composeRule.waitForIdle()
+            composeRule.onAllNodesWithText("Bottom address bar").onFirst().assertIsDisplayed()
         }
     }
 
@@ -141,10 +154,80 @@ class UiScreenshotTest {
     }
 
     @Test
+    fun newtab_phone_light() {
+        renderAndAssert("newtab_phone_light.png", DarkModeOption.LIGHT, 1.0f, { SampleNewTabPage() }) {
+            composeRule.onNodeWithText("Skink").assertIsDisplayed()
+        }
+    }
+
+    @Test
+    fun tab_switcher_light() {
+        renderAndAssert("tab_switcher_light.png", DarkModeOption.LIGHT, 1.0f, { SampleTabSwitcher() }) {
+            composeRule.onAllNodesWithText("Tabs").onFirst().assertIsDisplayed()
+        }
+    }
+
+    @Test
     fun browser_home_light_and_dark() {
         renderAndAssert("browser_light.png", DarkModeOption.LIGHT, 1.0f, { SampleBrowserHome() }) {
             composeRule.onNodeWithText("Skink").assertIsDisplayed()
         }
+    }
+
+    @Composable
+    private fun SampleNewTabPage() {
+        val settings = BrowserSettings()
+        NewTabPage(
+            bookmarks = listOf(
+                BookmarkEntry(url = "https://developer.android.com/", title = "Android Developers"),
+                BookmarkEntry(url = "https://developer.mozilla.org/", title = "MDN Web Docs")
+            ),
+            history = listOf(
+                HistoryEntry(url = "https://duckduckgo.com/?q=skink", title = "Skink – DuckDuckGo", visitedAtMs = 1_700_000_000_000L),
+                HistoryEntry(url = "https://en.wikipedia.org/wiki/Web_browser", title = "Web browser – Wikipedia", visitedAtMs = 1_700_000_100_000L)
+            ),
+            recentlyClosed = listOf(
+                SavedTab(id = "c1", url = "https://www.mozilla.org/", title = "Mozilla"),
+                SavedTab(id = "c2", url = "https://www.qbittorrent.org/", title = "qBittorrent")
+            ),
+            recentDownloads = sampleDownloads,
+            shortcuts = settings.startShortcuts,
+            settings = settings,
+            isPrivate = false,
+            windowInfo = skinkWindowInfoFor(390, 844),
+            onSearch = {},
+            onVoiceSearch = {},
+            onOpenUrl = {},
+            onOpenBookmarks = {},
+            onOpenDownloads = {},
+            onReopen = {},
+            onEditShortcuts = {}
+        )
+    }
+
+    @Composable
+    private fun SampleTabSwitcher() {
+        val tabs = listOf(
+            TabUiState(id = "1", url = "https://duckduckgo.com/?q=skink+browser", title = "Skink Browser – DuckDuckGo", lastActiveAtMs = 300),
+            TabUiState(id = "2", url = "https://en.wikipedia.org/wiki/Web_browser", title = "Web browser – Wikipedia", groupName = "Reading", lastActiveAtMs = 200),
+            TabUiState(id = "3", url = "https://www.mozilla.org/en-US/firefox/", title = "Firefox – Mozilla", pinned = true, lastActiveAtMs = 100),
+            TabUiState(id = "4", url = "https://addons.mozilla.org/", title = "Mozilla Add-ons for Firefox", groupName = "Reading", lastActiveAtMs = 50)
+        )
+        TabSwitcherScreen(
+            uiState = BrowserUiState(tabs = tabs, activeTabId = "1", settings = BrowserSettings()),
+            activePrivate = false,
+            windowInfo = skinkWindowInfoFor(390, 844),
+            onBack = {},
+            onSelectTab = {},
+            onCloseTab = {},
+            onCloseTabs = {},
+            onNewTab = {},
+            onAssignGroup = {},
+            onTogglePinned = {},
+            onDuplicate = {},
+            onReopenClosed = {},
+            onRequestPrivateUnlock = { it() }
+        )
     }
 
     @Composable
@@ -219,7 +302,7 @@ class UiScreenshotTest {
             askBeforeAddingTorrent = true,
             onBack = {},
             onAddDownload = {},
-            onAddMagnet = { _, _ -> },
+            onAddMagnet = { _, _, _ -> },
             onPickTorrentFile = {},
             onPauseDownload = {},
             onResumeDownload = {},

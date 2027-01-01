@@ -79,6 +79,20 @@ object FileNaming {
         return ext in genericExts
     }
 
+    /**
+     * Extracts a server-provided file name from a Content-Disposition header.
+     * Returns an empty string when the header has no usable filename.
+     */
+    fun contentDispositionFilename(header: String): String {
+        if (header.isBlank()) return ""
+        val extended = Regex("""filename\*\s*=\s*(?:UTF-8''|utf-8'')?([^;]+)""", RegexOption.IGNORE_CASE)
+            .find(header)?.groupValues?.getOrNull(1)?.trim()?.trim('"')?.trim()
+        val plain = Regex("""filename\s*=\s*"?([^";]+)"?""", RegexOption.IGNORE_CASE)
+            .find(header)?.groupValues?.getOrNull(1)?.trim()
+        val raw = extended?.takeIf { it.isNotBlank() } ?: plain?.takeIf { it.isNotBlank() } ?: return ""
+        return DownloadCategories.safeSuggestedFilename(raw)
+    }
+
     fun resolveSemanticFilename(
         currentFilename: String,
         pageTitle: String,

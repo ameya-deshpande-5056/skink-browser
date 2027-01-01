@@ -20,7 +20,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material3.Button
@@ -47,9 +46,6 @@ fun OnboardingScreen(
     val context = LocalContext.current
     val needsNotifications = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-    val needsStorage = Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
-        ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
-
     Surface(
         modifier = Modifier.fillMaxSize().systemBarsPadding().imePadding(),
         color = MaterialTheme.colorScheme.background
@@ -79,17 +75,6 @@ fun OnboardingScreen(
                     granted = !needsNotifications,
                     actionLabel = "Allow",
                     onAction = { onRequestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS)) }
-                )
-            }
-
-            if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
-                OnboardingPermissionRow(
-                    icon = Icons.Rounded.Download,
-                    title = "Storage access",
-                    description = "Save downloaded files to your device Downloads folder.",
-                    granted = !needsStorage,
-                    actionLabel = "Allow",
-                    onAction = { onRequestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE)) }
                 )
             }
 
