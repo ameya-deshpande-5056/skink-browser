@@ -206,7 +206,7 @@ fun DownloadsScreen(
         if (uri == null || id == null) return@rememberLauncherForActivityResult
         // Take persistable permission when the provider offers it; failures are not fatal because
         // torrent storage only needs the local path that libtorrent uses.
-        runCatching { DownloadFolderAccess.takePersistablePermission(context, uri) }
+        DownloadFolderAccess.takePersistablePermission(context, uri)
         val converted = DownloadFolderAccess.treeUriToDirectory(context, uri.toString())
         val target = converted ?: run {
             // SAF fallback: providers that cannot be mapped to a local path cannot host torrent

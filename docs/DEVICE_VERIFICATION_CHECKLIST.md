@@ -1,6 +1,6 @@
 # Device Verification Checklist
 
-Status: partially run on 2027-01-01 on OPPO CPH1859 (Android 9, device id SW898SDUSOYHCEMV). Debug APK installed and launched successfully; no AndroidRuntime crash observed. Manual gesture, SAF, TalkBack, keyboard, and torrent checks below still need execution.
+Status: partially run on 2027-01-01 on OPPO CPH1859 (Android 9, device id SW898SDUSOYHCEMV). Debug APK installed and launched successfully; no AndroidRuntime crash observed. Address editor opened during an automated attempt. Automated UI-tree inspection was unavailable, so gesture, SAF, TalkBack, keyboard, and torrent checks below remain unverified.
 
 ## Phone
 ### Gestures

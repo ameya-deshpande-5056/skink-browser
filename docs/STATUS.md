@@ -4,7 +4,7 @@
 **Current Phase:** SAF download-folder support + advanced interaction design + tablet-first adaptive UI + download-manager-first navigation + hardware keyboard shortcuts.  
 **Last Passing Build:** `./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug` — 134 tests, 0 failures, lint clean, debug APK built and installed on OPPO CPH1859 (Android 9) without AndroidRuntime crash.
 - **UI:** Address editor no longer fills the whole screen; it wraps its content, respects system bars and IME insets, and leaves the page visible. Tablet side panel top now clears the status bar.
-- **Device verification:** Blocked on 2027-01-01 because the connected OPPO device is locked behind its keyguard; no manual gesture, SAF, TalkBack, keyboard, or torrent checks were run. Unlock the device and rerun to record pass/fail results.
+- **Device verification:** Partial on 2027-01-01. The device is now unlocked and the app launched; the address editor opened in an automated attempt. Automated UI-tree inspection was unavailable, so gesture, SAF, TalkBack, keyboard, and torrent checks remain unverified.
 
 ## Done & Verified — Download-manager-first navigation (2027-01-01)
 - **Files area (verified by compile + tests):** Added `FilesScreen.kt` and `SkinkDestination.FILES` for accessing downloaded files and folders. It lists app-private and SAF-tree files, shows size/date, and supports open/share/delete with confirmation. Navigation rail now includes Files alongside Browser, Downloads, Extensions, and Settings.

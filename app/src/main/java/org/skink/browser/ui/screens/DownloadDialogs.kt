@@ -495,7 +495,7 @@ fun TorrentConfigurationDialog(
     var moveFolderError by remember { mutableStateOf<String?>(null) }
     val folderLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        runCatching { DownloadFolderAccess.takePersistablePermission(context, uri) }
+        DownloadFolderAccess.takePersistablePermission(context, uri)
         val dir = DownloadFolderAccess.treeUriToDirectory(context, uri.toString())
         if (dir != null) {
             moveCompletedToDir = dir.absolutePath
