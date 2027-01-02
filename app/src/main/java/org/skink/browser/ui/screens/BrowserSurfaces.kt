@@ -1,8 +1,11 @@
 package org.skink.browser.ui.screens
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -81,9 +84,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -158,14 +163,19 @@ fun NewTabPage(
                 .padding(horizontal = SkinkSpacing.xl, vertical = SkinkSpacing.xl),
             verticalArrangement = Arrangement.spacedBy(SkinkSpacing.lg)
         ) {
-            Row(
+            Spacer(Modifier.height(20.dp))
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
                     text = "Skink",
-                    style = MaterialTheme.typography.titleLarge,
+                    style = MaterialTheme.typography.headlineMedium.copy(
+                        fontSize = 28.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = MaterialTheme.colorScheme.onBackground,
                     modifier = Modifier.semantics { heading() }
                 )
                 if (isPrivate) {
@@ -177,46 +187,42 @@ fun NewTabPage(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(SkinkSpacing.sm)
+            // Full-width borderless 52.dp pill search bar
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .clip(SkinkPillShape)
+                    .clickable(onClick = onSearch)
+                    .semantics { contentDescription = "Search or enter address" },
+                shape = SkinkPillShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh
             ) {
-                Surface(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(SkinkSizes.searchFieldHeight)
-                        .clip(SkinkPillShape)
-                        .clickable(onClick = onSearch)
-                        .semantics { contentDescription = "Search or enter address" },
-                    shape = SkinkPillShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh
+                Row(
+                    modifier = Modifier.fillMaxSize().padding(start = 18.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxSize().padding(horizontal = SkinkSpacing.lg),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            Icons.Rounded.Search,
-                            contentDescription = null,
-                            modifier = Modifier.size(SkinkSizes.iconSm),
-                            tint = SkinkThemeTokens.semantic.mutedText
-                        )
-                        Spacer(Modifier.width(SkinkSpacing.md))
-                        Text(
-                            text = if (isPrivate) "Search privately or enter address" else "Search or enter address",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = SkinkThemeTokens.semantic.mutedText,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    Icon(
+                        Icons.Rounded.Search,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                        tint = SkinkThemeTokens.semantic.mutedText
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        text = if (isPrivate) "Search privately or enter address" else "Search or enter address",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = SkinkThemeTokens.semantic.mutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    SkinkTouchIconButton(
+                        icon = Icons.Rounded.Mic,
+                        contentDescription = "Voice search",
+                        onClick = onVoiceSearch
+                    )
                 }
-                SkinkTouchIconButton(
-                    icon = Icons.Rounded.Mic,
-                    contentDescription = "Voice search",
-                    onClick = onVoiceSearch
-                )
             }
 
             val favourites = remember(shortcuts) { shortcuts }
@@ -230,46 +236,69 @@ fun NewTabPage(
             val ntpDownloads = remember(recentDownloads) { recentDownloads.take(3) }
             val ntpClosed = remember(recentlyClosed) { recentlyClosed.take(3) }
 
+            val combinedTiles = remember(favourites, frequentlyVisited, settings.showStartPageShortcuts, settings.showNtpFrequentlyVisited) {
+                buildList {
+                    if (settings.showStartPageShortcuts) {
+                        favourites.forEach { add(it.title to it.url) }
+                    }
+                    if (settings.showNtpFrequentlyVisited) {
+                        frequentlyVisited.forEach { host ->
+                            val url = "https://$host"
+                            if (none { it.second.equals(url, ignoreCase = true) || hostOf(it.second).equals(host, ignoreCase = true) }) {
+                                add(host to url)
+                            }
+                        }
+                    }
+                }.take(8)
+            }
+
             val favouritesSection: @Composable () -> Unit = {
-            if (settings.showStartPageShortcuts) {
-                    Column {
+                if (combinedTiles.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         SkinkSectionHeader(
-                            title = "Favourites",
-                            actionLabel = "Edit",
-                            onAction = onEditShortcuts,
+                            title = "Shortcuts",
+                            actionLabel = if (settings.showStartPageShortcuts) "Edit" else null,
+                            onAction = if (settings.showStartPageShortcuts) onEditShortcuts else null,
                             modifier = Modifier.padding(horizontal = SkinkSpacing.none)
                         )
-                        if (favourites.isEmpty()) {
-                            Text(
-                                "No favourites yet. Add shortcuts in Settings.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = SkinkThemeTokens.semantic.mutedText,
-                                modifier = Modifier.padding(horizontal = SkinkSpacing.lg)
-                            )
-                        } else {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(SkinkSpacing.sm),
-                                verticalArrangement = Arrangement.spacedBy(SkinkSpacing.sm)
-                            ) {
-                                favourites.forEach { shortcut ->
-                                    Column(
-                                        modifier = Modifier
-                                            .width(SkinkSizes.ntpTitletWidth)
-                                            .clip(SkinkShapes.medium)
-                                            .clickable { onOpenUrl(shortcut.url) }
-                                            .padding(vertical = SkinkSpacing.sm, horizontal = SkinkSpacing.xs)
-                                            .semantics { contentDescription = "Open ${shortcut.title}" },
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(SkinkSpacing.xs)
-                                    ) {
-                                        SkinkMonogram(title = shortcut.title, url = shortcut.url)
-                                        Text(
-                                            text = shortcut.title,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            textAlign = TextAlign.Center
-                                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            combinedTiles.chunked(4).forEach { rowItems ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    rowItems.forEach { (label, url) ->
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(SkinkShapes.medium)
+                                                .clickable { onOpenUrl(url) }
+                                                .padding(vertical = 6.dp)
+                                                .semantics { contentDescription = "Open $label" },
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .clip(CircleShape)
+                                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                SkinkMonogram(title = label, url = url)
+                                            }
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                textAlign = TextAlign.Center
+                                            )
+                                        }
+                                    }
+                                    repeat(4 - rowItems.size) {
+                                        Spacer(Modifier.weight(1f))
                                     }
                                 }
                             }
@@ -278,41 +307,7 @@ fun NewTabPage(
                 }
             }
 
-            val frequentSection: @Composable () -> Unit = {
-                if (settings.showNtpFrequentlyVisited && frequentlyVisited.isNotEmpty()) {
-                    Column {
-                        SkinkSectionHeader(
-                            title = "Frequently visited",
-                            modifier = Modifier.padding(horizontal = SkinkSpacing.none)
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(SkinkSpacing.sm),
-                            verticalArrangement = Arrangement.spacedBy(SkinkSpacing.sm)
-                        ) {
-                            frequentlyVisited.forEach { host ->
-                                Row(
-                                    modifier = Modifier
-                                        .clip(SkinkShapes.small)
-                                        .background(MaterialTheme.colorScheme.surfaceContainer)
-                                        .clickable { onOpenUrl("https://$host") }
-                                        .padding(horizontal = SkinkSpacing.sm, vertical = SkinkSpacing.sm)
-                                        .sizeIn(minHeight = SkinkSpacing.touchTargetMin),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(SkinkSpacing.xs)
-                                ) {
-                                    SkinkMonogram(title = host, url = "https://$host")
-                                    Text(
-                                        host,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            val frequentSection: @Composable () -> Unit = {}
 
             val bookmarksSection: @Composable () -> Unit = {
                 if (settings.showNtpBookmarks && ntpBookmarks.isNotEmpty()) {
@@ -401,18 +396,33 @@ fun NewTabPage(
 
             val closedSection: @Composable () -> Unit = {
                 if (settings.showNtpRecentlyClosed && ntpClosed.isNotEmpty()) {
-                    Column {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         SkinkSectionHeader(
                             title = "Recently closed",
                             modifier = Modifier.padding(horizontal = SkinkSpacing.none)
                         )
-                        ntpClosed.forEach { saved ->
-                            SkinkListRow(
-                                title = saved.title.ifBlank { hostOf(saved.url) },
-                                subtitle = hostOf(saved.url),
-                                leadingIcon = Icons.Rounded.History,
-                                onClick = { onReopen(saved) }
-                            )
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                ntpClosed.forEachIndexed { index, saved ->
+                                    SkinkListRow(
+                                        title = saved.title.ifBlank { hostOf(saved.url) },
+                                        subtitle = hostOf(saved.url),
+                                        leadingIcon = Icons.Rounded.History,
+                                        onClick = { onReopen(saved) }
+                                    )
+                                    if (index < ntpClosed.lastIndex) {
+                                        HorizontalDivider(
+                                            thickness = 1.dp,
+                                            color = SkinkThemeTokens.semantic.divider,
+                                            modifier = Modifier.padding(horizontal = 16.dp)
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1179,12 +1189,22 @@ fun ExtensionInstallDialog(
                             .background(chrome.omnibox),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Extension,
-                            contentDescription = null,
-                            tint = chrome.omniboxFocusRing,
-                            modifier = Modifier.size(20.dp)
-                        )
+                        val promptIcon = prompt.icon
+                        if (promptIcon != null && !promptIcon.isRecycled) {
+                            Image(
+                                bitmap = promptIcon.asImageBitmap(),
+                                contentDescription = null,
+                                modifier = Modifier.size(30.dp),
+                                contentScale = ContentScale.Fit
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Extension,
+                                contentDescription = null,
+                                tint = chrome.omniboxFocusRing,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {

@@ -4,7 +4,47 @@ All notable changes to Skink Browser are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.2] - 2027-01-02
+
+Release tag: [v0.0.2](https://github.com/ameya-deshpande-5056/skink-browser/releases/tag/v0.0.2) · Compare: [v0.0.1...v0.0.2](https://github.com/ameya-deshpande-5056/skink-browser/compare/v0.0.1...v0.0.2)
+
+### Added
+
+#### Browser, Tabs & Landscape
+- In-memory live tab preview thumbnails (`TabThumbnailCache`, `LruCache`, max width `420px`, `RGB_565` for normal tabs, zero disk serialization) captured on page-load completion, tab switch, and tab-switcher open. Private thumbnails clear automatically when the last private tab closes or on `onStop()` when biometric lock is enabled.
+- Horizontal swipe-to-close gesture on tab cards (`Animatable` + `VelocityTracker`, `35%` width or fling threshold, alpha fade, haptic feedback, spring-back below threshold) and enhanced toolbar swipe-to-switch (`56.dp` / fling threshold, horizontal slide feedback, haptic feedback).
+- Phone landscape ergonomics: `isPhoneLandscape(maxWidth)` helper, slimmer `44.dp` compact toolbar / `34.dp` omnibox, `displayCutoutPadding()`, scroll-to-collapse toolbar offset (`nestedScroll`), adaptive multi-column tab grid (`GridCells.Adaptive(180.dp)`), expanded modal sheets in landscape, and centered `640.dp` Reader Mode width.
+
+#### Downloads & BitTorrent
+- Automatic 1DM-style file-type subfolder categorization (`DownloadCategoryResolver`: `Videos`, `Music`, `Images`, `Documents`, `Compressed`, `Programs`, `Torrents`, `General`) with synchronized SAF folder creation, `categorizeDownloadsByType` toggle in Download Settings, and unit tests.
+- Onboarding SAF download-folder setup step (`ACTION_OPEN_DOCUMENT_TREE`) with live folder name readout, `Skip for now`, and persistent URI reuse.
+- Direct `magnet:` routing from GeckoView `onLoadRequest`, `onExternalResponse`, omnibox submission, cold/warm Android `ACTION_VIEW` intents, and Downloads `+` dialog into a centered **Add Magnet Torrent** `Dialog` (replacing the swipe-dismissable bottom sheet so scrolling/toggling never dismisses it).
+- Metadata-only `libtorrent4j` fetch (`fetchMagnetMetadata`) with explicit DHT bootstrap nodes, `listen_interfaces`, collapsible tri-state folder/file tree (`TorrentFileTree`), per-file `Skip`/`Normal`/`High` priorities, Sequential & Streaming toggles, IP-visibility warning, private-tab confirmation, and `Add & retry` fallback.
+- Wired previously disconnected backend actions: in-place expired-URL replacement (`DownloadEngine.replaceExpiredUrlAndResume`), `Add saved password` + copy actions (`TabManager.addCredential`), and interactive `Streaming-oriented` switch (`TorrentEngine.setStreaming`).
+
+#### Extensions & Diagnostics
+- Loaded real extension icons (`meta.icon` and `action.icon` bitmaps) across the toolbar, extension cards, details pane, and permission prompt dialog.
+- Non-blocking floating toast pill with spinner during `.xpi` download/install (`isInstalling` / `installStatusMessage`).
+- Multi-icon phone toolbar (up to 3 pinned extensions) and real `Pin to toolbar` toggle (`pinnedIds` / `togglePinned`).
+- Local-only **About & diagnostics** upgrade (`DiagnosticsStore`): exact versions and licenses for all 15 external dependencies, uncaught crash handler saving `crash_<ts>.log` to `filesDir/diagnostics/` (max 20 files), on-device `Record log snapshot`, view dialog, SAF `Save`, `Share`, `Delete`, and `Clear all`.
+- In-app Markdown **Release notes / Changelog** viewer in `Settings > About and diagnostics` linking directly to tagged GitHub Releases.
+
+#### Multi-ABI Releases
+- Added `x86_64` and `universal` signed APK outputs alongside `arm64-v8a` and `armeabi-v7a`, with ABI-safe updater fallback (`AppUpdater`).
+
+### Fixed
+- **Extension popups:** Registered per-tab `session.webExtensionController.setActionDelegate(...)`, re-bound delegates on already-open tabs after `refreshExtensions()`, merged `defaultActions` via `withDefault`, and called `WebExtensionController.setTabActive(session, true)` on tab activation.
+- **Extension install crash:** Fixed HotSwan's broken `Lkotlin/Array;` dispatch stub for `ExtensionManager.safeList` by marking it `private inline fun`.
+- **Extension badge clipping:** Removed outer `CircleShape` clip on `ExtensionToolbarBadgeButton` and upgraded badge text contrast (`primary`/`onPrimary`, `9.sp` bold).
+- **Page translation:** Attached `session.translationsSessionDelegate` so `translateCurrentPage()` passes the real detected `docLangTag` instead of `""`.
+- **Voice search visibility:** Added `<queries>` for `android.speech.action.RECOGNIZE_SPEECH` in `AndroidManifest.xml` and improved the missing-speech-app message.
+- **UI geometry & insets:** Eliminated duplicate address bars while editing, removed bordered extension rows, added `WindowInsets.safeDrawing` `Scaffold` in `DownloadDetails`, fixed `Open with` button contrast, and replaced heavy borders with tonal surface steps across `NewTabPage`, `TabSwitcherScreen`, `DownloadsScreen`, `SettingsScreen`, and `ExtensionsScreen`.
+
+---
+
 ## [0.0.1] - 2027-01-02
+
+Release tag: [v0.0.1](https://github.com/ameya-deshpande-5056/skink-browser/releases/tag/v0.0.1)
 
 Initial public release of Skink Browser (`org.skink.browser`).
 
@@ -64,4 +104,5 @@ Initial public release of Skink Browser (`org.skink.browser`).
 - **In-Page Autofill:** `TabManager.kt` `Autofill.Delegate` is currently a stub; password CSV import/export, `KeystoreVault`, and Android system `AutofillManager` are available.
 - **Device Verification:** Automated unit/Robolectric tests, lint, and signed arm64-v8a/armeabi-v7a release builds pass in CI. Some newer flows (SAF vendor providers, live libtorrent restart restore, metered network callbacks, TalkBack, keyboard shortcuts, and Chrome Refresh UI on physical devices) still require manual on-device verification.
 
+[0.0.2]: https://github.com/ameya-deshpande-5056/skink-browser/releases/tag/v0.0.2
 [0.0.1]: https://github.com/ameya-deshpande-5056/skink-browser/releases/tag/v0.0.1

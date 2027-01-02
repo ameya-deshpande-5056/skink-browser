@@ -95,10 +95,16 @@ class DownloadEngine(
     val privateRecords: StateFlow<List<DownloadRecord>> = _privateRecords.asStateFlow()
     @Volatile private var dirty = false
     @Volatile private var downloadTreeUri: String = ""
+    @Volatile private var categorizeByType: Boolean = true
 
     /** Sets the SAF folder used for completed downloads. Empty means the app fallback folder. */
     fun setDownloadTreeUri(uri: String) {
         downloadTreeUri = uri.trim()
+    }
+
+    /** Controls whether SAF-published downloads are sorted into file-type subfolders. */
+    fun setCategorizeDownloadsByType(enabled: Boolean) {
+        categorizeByType = enabled
     }
 
     fun usesCustomDownloadFolder(): Boolean = downloadTreeUri.isNotBlank()
@@ -239,12 +245,16 @@ class DownloadEngine(
         if (downloadTreeUri.isNotBlank()) {
             val sourceSize = sourceFile.length()
             val published = if (ctx != null) {
+                val categoryFolder = if (categorizeByType) {
+                    DownloadCategoryResolver.resolveCategory(safeName)
+                } else null
                 DownloadFolderAccess.publishFile(
                     ctx,
                     downloadTreeUri,
                     sourceFile,
                     safeName,
-                    FileConflictPolicy.AUTO_RENAME
+                    FileConflictPolicy.AUTO_RENAME,
+                    categorySubfolder = categoryFolder
                 )
             } else {
                 Result.failure(IllegalStateException(DownloadFolderAccess.FOLDER_UNAVAILABLE_MESSAGE))
@@ -844,12 +854,16 @@ class DownloadEngine(
         val safeDesired = DownloadCategories.safeSuggestedFilename(desiredName.ifBlank { sourceFile.name })
         if (downloadTreeUri.isNotBlank()) {
             if (ctx == null) error(DownloadFolderAccess.FOLDER_UNAVAILABLE_MESSAGE)
+            val categoryFolder = if (categorizeByType) {
+                DownloadCategoryResolver.resolveCategory(safeDesired)
+            } else null
             val published = DownloadFolderAccess.publishFile(
                 ctx,
                 downloadTreeUri,
                 sourceFile,
                 safeDesired,
-                request.fileConflictPolicy
+                request.fileConflictPolicy,
+                categorySubfolder = categoryFolder
             ).getOrElse { throw it }
             sourceFile.delete()
             cleanupStagingDir(sourceFile)

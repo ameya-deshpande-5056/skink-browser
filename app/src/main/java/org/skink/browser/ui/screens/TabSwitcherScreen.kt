@@ -1,5 +1,9 @@
 package org.skink.browser.ui.screens
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -8,16 +12,21 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -52,6 +61,7 @@ import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.ViewList
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -71,14 +81,23 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.platform.LocalHapticFeedback
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -100,6 +119,7 @@ import org.skink.browser.ui.theme.ChromeThemeTokens
 import org.skink.browser.ui.theme.DarkChromeColors
 import org.skink.browser.ui.theme.LightChromeColors
 import org.skink.browser.ui.theme.PrivateChromeColors
+import org.skink.browser.ui.theme.isPhoneLandscape
 import org.skink.browser.ui.theme.SkinkGroupColors
 import org.skink.browser.ui.theme.SkinkShapes
 import org.skink.browser.ui.theme.SkinkSizes
@@ -170,11 +190,14 @@ fun TabSwitcherScreen(
         modifier = Modifier.fillMaxSize(),
         color = modeChrome.tabStrip
     ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val compactLandscape = isPhoneLandscape(maxWidth)
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
+                .displayCutoutPadding()
                 .imePadding()
         ) {
             Row(
@@ -215,21 +238,7 @@ fun TabSwitcherScreen(
                         }
                     )
                 } else {
-                    SkinkTouchIconButton(
-                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Back to browser",
-                        onClick = onBack
-                    )
-                    Text(
-                        text = if (showPrivate) "Private tabs" else "Tabs",
-                        style = MaterialTheme.typography.titleLarge,
-                        modifier = Modifier.weight(1f).padding(horizontal = SkinkSpacing.sm)
-                    )
-                    SkinkTouchIconButton(
-                        icon = if (grid) Icons.Rounded.ViewList else Icons.Rounded.GridView,
-                        contentDescription = if (grid) "Switch to list view" else "Switch to grid view",
-                        onClick = { grid = !grid }
-                    )
+                    // Chrome Android tab grid header: + on left, centered borderless Normal/Private pill toggle, menu on right
                     SkinkTouchIconButton(
                         icon = Icons.Rounded.Add,
                         contentDescription = if (showPrivate) "New private tab" else "New tab",
@@ -240,6 +249,66 @@ fun TabSwitcherScreen(
                                 } else onNewTab(true)
                             } else onNewTab(false)
                         }
+                    )
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = modeChrome.omnibox
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(3.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val normalCount = uiState.tabs.count { !it.isPrivate }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (!showPrivate) modeChrome.activeTab else Color.Transparent,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable { showPrivate = false; selectedGroup = null; selectedIds = emptySet() }
+                                        .semantics { contentDescription = "Tabs, $normalCount open" }
+                                ) {
+                                    Text(
+                                        text = "Tabs",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (!showPrivate) modeChrome.primaryText else modeChrome.secondaryText,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                                    )
+                                }
+                                val privateCount = uiState.tabs.count { it.isPrivate }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (showPrivate) modeChrome.activeTab else Color.Transparent,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            if (uiState.settings.biometricLockPrivateTabs && !uiState.privateTabsUnlocked) {
+                                                onRequestPrivateUnlock { showPrivate = true; selectedGroup = null; selectedIds = emptySet() }
+                                            } else {
+                                                showPrivate = true
+                                                selectedGroup = null
+                                                selectedIds = emptySet()
+                                            }
+                                        }
+                                        .semantics { contentDescription = "Private tabs, $privateCount open" }
+                                ) {
+                                    Text(
+                                        text = "Private",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (showPrivate) modeChrome.primaryText else modeChrome.secondaryText,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    SkinkTouchIconButton(
+                        icon = if (grid) Icons.Rounded.ViewList else Icons.Rounded.GridView,
+                        contentDescription = if (grid) "Switch to list view" else "Switch to grid view",
+                        onClick = { grid = !grid }
                     )
                     Box {
                         SkinkTouchIconButton(
@@ -280,39 +349,80 @@ fun TabSwitcherScreen(
             HorizontalDivider(color = SkinkThemeTokens.semantic.divider)
 
             Column(modifier = Modifier.fillMaxWidth().padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.xs)) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text("Search tabs") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Surface(
+                    shape = CircleShape,
+                    color = modeChrome.omnibox,
+                    modifier = Modifier.fillMaxWidth().height(42.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = modeChrome.secondaryText,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        BasicTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = modeChrome.primaryText),
+                            cursorBrush = androidx.compose.ui.graphics.SolidColor(modeChrome.omniboxFocusRing),
+                            modifier = Modifier.weight(1f),
+                            decorationBox = { inner ->
+                                if (query.isEmpty()) {
+                                    Text("Search tabs", style = MaterialTheme.typography.bodyMedium, color = modeChrome.secondaryText)
+                                }
+                                inner()
+                            }
+                        )
+                    }
+                }
                 Spacer(Modifier.height(SkinkSpacing.sm))
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(SkinkSpacing.sm)
                 ) {
-                    FilterChip(
-                        selected = !showPrivate,
-                        onClick = { showPrivate = false; selectedGroup = null; selectedIds = emptySet() },
-                        label = { Text("Normal (${uiState.tabs.count { !it.isPrivate }})") },
-                        modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
-                    )
-                    FilterChip(
-                        selected = showPrivate,
-                        onClick = {
-                            if (uiState.settings.biometricLockPrivateTabs && !uiState.privateTabsUnlocked) {
-                                onRequestPrivateUnlock { showPrivate = true; selectedGroup = null; selectedIds = emptySet() }
-                            } else {
-                                showPrivate = true
-                                selectedGroup = null
-                                selectedIds = emptySet()
+                    Surface(
+                        shape = CircleShape,
+                        color = if (!showPrivate) modeChrome.omniboxFocusRing.copy(alpha = 0.22f) else modeChrome.omnibox,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable { showPrivate = false; selectedGroup = null; selectedIds = emptySet() }
+                    ) {
+                        Text(
+                            text = "Normal (${uiState.tabs.count { !it.isPrivate }})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (!showPrivate) modeChrome.primaryText else modeChrome.secondaryText,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                        )
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = if (showPrivate) modeChrome.omniboxFocusRing.copy(alpha = 0.28f) else modeChrome.omnibox,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable {
+                                if (uiState.settings.biometricLockPrivateTabs && !uiState.privateTabsUnlocked) {
+                                    onRequestPrivateUnlock { showPrivate = true; selectedGroup = null; selectedIds = emptySet() }
+                                } else {
+                                    showPrivate = true
+                                    selectedGroup = null
+                                    selectedIds = emptySet()
+                                }
                             }
-                        },
-                        label = { Text("Private (${uiState.tabs.count { it.isPrivate }})") },
-                        modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
-                    )
+                    ) {
+                        Text(
+                            text = "Private (${uiState.tabs.count { it.isPrivate }})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (showPrivate) modeChrome.primaryText else modeChrome.secondaryText,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                        )
+                    }
                 }
                 if (groups.isNotEmpty()) {
                     Spacer(Modifier.height(SkinkSpacing.xs))
@@ -376,13 +486,14 @@ fun TabSwitcherScreen(
                     modifier = Modifier.weight(1f)
                 )
             } else if (grid) {
-                val columns = when {
-                    !windowInfo.isTablet -> 2
-                    windowInfo.isExpandedWidth -> 4
-                    else -> 3
+                val gridCells = when {
+                    compactLandscape -> GridCells.Adaptive(minSize = 180.dp)
+                    !windowInfo.isTablet -> GridCells.Fixed(2)
+                    windowInfo.isExpandedWidth -> GridCells.Fixed(4)
+                    else -> GridCells.Fixed(3)
                 }
                 LazyVerticalGrid(
-                    columns = GridCells.Fixed(columns),
+                    columns = gridCells,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(
                         start = SkinkSpacing.md,
@@ -394,29 +505,35 @@ fun TabSwitcherScreen(
                     verticalArrangement = Arrangement.spacedBy(SkinkSpacing.sm)
                 ) {
                     gridItems(visibleTabs, key = { it.id }) { tab ->
-                        TabGridCard(
-                            tab = tab,
-                            preview = tabPreviews[tab.id],
-                            isActive = tab.id == uiState.activeTabId,
-                            selectionMode = selectionMode,
-                            isSelected = tab.id in selectedIds,
-                            onClick = {
-                                if (selectionMode) {
-                                    selectedIds = if (tab.id in selectedIds) selectedIds - tab.id else selectedIds + tab.id
-                                } else {
-                                    onSelectTab(tab.id)
-                                }
-                            },
-                            onLongClick = {
-                                if (selectionMode) {
-                                    selectedIds = if (tab.id in selectedIds) selectedIds - tab.id else selectedIds + tab.id
-                                } else {
-                                    actionTab = tab
-                                }
-                            },
-                            onMove = { delta -> onMoveTab(tab.id, delta) },
+                        SwipeToCloseTabContainer(
+                            tabKey = tab.id,
+                            enabled = !selectionMode,
                             onClose = { onCloseTab(tab.id) }
-                        )
+                        ) {
+                            TabGridCard(
+                                tab = tab,
+                                preview = tabPreviews[tab.id],
+                                isActive = tab.id == uiState.activeTabId,
+                                selectionMode = selectionMode,
+                                isSelected = tab.id in selectedIds,
+                                onClick = {
+                                    if (selectionMode) {
+                                        selectedIds = if (tab.id in selectedIds) selectedIds - tab.id else selectedIds + tab.id
+                                    } else {
+                                        onSelectTab(tab.id)
+                                    }
+                                },
+                                onLongClick = {
+                                    if (selectionMode) {
+                                        selectedIds = if (tab.id in selectedIds) selectedIds - tab.id else selectedIds + tab.id
+                                    } else {
+                                        actionTab = tab
+                                    }
+                                },
+                                onMove = { delta -> onMoveTab(tab.id, delta) },
+                                onClose = { onCloseTab(tab.id) }
+                            )
+                        }
                     }
                     if (uiState.recentlyClosed.isNotEmpty() && query.isBlank() && selectedGroup == null) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
@@ -473,6 +590,7 @@ fun TabSwitcherScreen(
                     }
                 }
             }
+        }
         }
     }
 
@@ -546,6 +664,115 @@ fun TabSwitcherScreen(
 
 private const val UNGROUPED_GROUP = "\u0000ungrouped"
 
+@Composable
+private fun SwipeToCloseTabContainer(
+    tabKey: String,
+    enabled: Boolean,
+    onClose: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    val offsetX = remember(tabKey) { Animatable(0f) }
+    var cardWidthPx by remember(tabKey) { mutableStateOf(0f) }
+
+    Box(
+        modifier = Modifier
+            .onSizeChanged { cardWidthPx = it.width.toFloat() }
+            .graphicsLayer {
+                translationX = offsetX.value
+                val width = cardWidthPx.coerceAtLeast(1f)
+                alpha = (1f - (abs(offsetX.value) / width) * 0.9f).coerceIn(0f, 1f)
+            }
+            .then(
+                if (!enabled) Modifier
+                else Modifier.pointerInput(tabKey, cardWidthPx) {
+                    val touchSlop = viewConfiguration.touchSlop
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val velocityTracker = VelocityTracker()
+                        velocityTracker.addPosition(down.uptimeMillis, down.position)
+                        var totalDx = 0f
+                        var totalDy = 0f
+                        var lockedHorizontal = false
+                        var abandoned = false
+
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                if (lockedHorizontal) {
+                                    val velocityX = velocityTracker.calculateVelocity().x
+                                    val width = cardWidthPx.coerceAtLeast(1f)
+                                    val dismissByDistance = abs(offsetX.value) > width * 0.35f
+                                    val dismissByFling = abs(velocityX) > 600f
+                                    if (dismissByDistance || dismissByFling) {
+                                        val direction = when {
+                                            offsetX.value != 0f -> if (offsetX.value > 0f) 1f else -1f
+                                            velocityX >= 0f -> 1f
+                                            else -> -1f
+                                        }
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        scope.launch {
+                                            offsetX.animateTo(
+                                                targetValue = direction * width * 1.25f,
+                                                animationSpec = tween(durationMillis = 160)
+                                            )
+                                            onClose()
+                                        }
+                                    } else {
+                                        scope.launch {
+                                            offsetX.animateTo(
+                                                targetValue = 0f,
+                                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                            )
+                                        }
+                                    }
+                                }
+                                break
+                            }
+                            if (change.isConsumed) {
+                                abandoned = true
+                                break
+                            }
+                            val delta = change.positionChange()
+                            totalDx += delta.x
+                            totalDy += delta.y
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+
+                            if (!lockedHorizontal) {
+                                if (abs(totalDx) > touchSlop || abs(totalDy) > touchSlop) {
+                                    if (abs(totalDx) > abs(totalDy)) {
+                                        lockedHorizontal = true
+                                    } else {
+                                        abandoned = true
+                                        break
+                                    }
+                                }
+                            }
+                            if (lockedHorizontal) {
+                                change.consume()
+                                scope.launch {
+                                    offsetX.snapTo(offsetX.value + delta.x)
+                                }
+                            }
+                        }
+                        if (abandoned && offsetX.value != 0f) {
+                            scope.launch {
+                                offsetX.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                )
+                            }
+                        }
+                    }
+                }
+            )
+    ) {
+        content()
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TabGridCard(
@@ -563,141 +790,58 @@ private fun TabGridCard(
         modifier = Modifier
             .fillMaxWidth()
             .height(SkinkSizes.tabPreviewHeight)
-            .clip(SkinkShapes.medium)
+            .clip(RoundedCornerShape(16.dp))
             .then(
-                if (isActive) Modifier.border(SkinkSizes.activeBorder, MaterialTheme.colorScheme.primary, SkinkShapes.medium)
+                if (isActive) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(16.dp))
                 else Modifier
             )
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .semantics { selected = isActive },
-        shape = SkinkShapes.medium,
+        shape = RoundedCornerShape(16.dp),
         color = if (isActive) MaterialTheme.colorScheme.surfaceContainerHigh
         else MaterialTheme.colorScheme.surfaceContainerLow
     ) {
-        Column(modifier = Modifier.fillMaxSize().padding(SkinkSpacing.md)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Single 36.dp top header strip: favicon + 1-line title + close button
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(36.dp)
+                    .padding(start = 10.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 if (selectionMode) {
                     Icon(
                         if (isSelected) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
                         contentDescription = if (isSelected) "Selected" else "Not selected",
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(SkinkSizes.iconSm)
+                        modifier = Modifier.size(18.dp)
                     )
-                    Spacer(Modifier.width(SkinkSpacing.sm))
+                    Spacer(Modifier.width(6.dp))
                 }
-                SkinkMonogram(title = tab.title, url = tab.url, isPrivate = tab.isPrivate)
-                Spacer(Modifier.weight(1f))
-                Box(
-                    modifier = Modifier
-                        .size(SkinkSizes.tabCloseSize)
-                        .clip(SkinkShapes.small)
-                        .pointerInput(tab.id) {
-                            var accumulated = 0f
-                            detectHorizontalDragGestures(
-                                onDragStart = { accumulated = 0f },
-                                onHorizontalDrag = { change, dragAmount ->
-                                    change.consume()
-                                    accumulated += dragAmount
-                                    if (accumulated >= 64f) {
-                                        onMove(1)
-                                        accumulated = 0f
-                                    } else if (accumulated <= -64f) {
-                                        onMove(-1)
-                                        accumulated = 0f
-                                    }
-                                }
-                            )
-                        }
-                        .semantics { contentDescription = "Drag horizontally to reorder tab" },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Rounded.DragHandle,
-                        contentDescription = null,
-                        tint = SkinkThemeTokens.semantic.mutedText,
-                        modifier = Modifier.size(SkinkSizes.iconSm)
-                    )
-                }
+                SkinkMonogram(title = tab.title, url = tab.url, isPrivate = tab.isPrivate, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = tab.title.ifBlank { "Untitled" },
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
                 if (tab.pinned) {
                     Icon(
                         Icons.Rounded.Bookmark,
                         contentDescription = "Pinned tab",
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(SkinkSizes.iconSm)
+                        modifier = Modifier.size(14.dp)
                     )
-                }
-                if (tab.isPrivate) {
-                    Icon(
-                        Icons.Rounded.VisibilityOff,
-                        contentDescription = "Private tab",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(SkinkSizes.iconSm)
-                    )
-                }
-            }
-            preview?.takeIf { !it.isRecycled }?.let { bitmap ->
-                DisposableEffect(bitmap) {
-                    onDispose {
-                        if (!bitmap.isRecycled) bitmap.recycle()
-                    }
-                }
-                Image(
-                    bitmap = bitmap.asImageBitmap(),
-                    contentDescription = "Preview of ${tab.title.ifBlank { "tab" }}",
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(SkinkSizes.tabPreviewThumbnailHeight)
-                        .clip(SkinkShapes.small),
-                    contentScale = ContentScale.Crop
-                )
-                Spacer(Modifier.height(SkinkSpacing.xs))
-            }
-            Spacer(Modifier.height(SkinkSpacing.sm))
-            Text(
-                text = tab.title.ifBlank { "Untitled" },
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Spacer(Modifier.height(SkinkSpacing.xs))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = hostOf(tab.url).ifBlank { "New tab" },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SkinkThemeTokens.semantic.mutedText,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    val group = tab.groupName
-                    val active = if (isActive) "Active" else ""
-                    val detail = listOfNotNull(active.takeIf { it.isNotBlank() }, group).joinToString(" · ")
-                    if (detail.isNotBlank()) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (group != null) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(SkinkSpacing.sm)
-                                        .background(SkinkGroupColors.colorOf(tab.groupColor ?: org.skink.browser.data.TabGroupColor.BLUE), SkinkShapes.small)
-                                )
-                                Spacer(Modifier.width(SkinkSpacing.xxs))
-                            }
-                            Text(
-                                text = detail,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isActive) MaterialTheme.colorScheme.primary else SkinkThemeTokens.semantic.mutedText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
+                    Spacer(Modifier.width(2.dp))
                 }
                 Box(
                     modifier = Modifier
-                        .size(SkinkSizes.tabCloseSize)
-                        .clip(SkinkShapes.small)
+                        .size(28.dp)
+                        .clip(CircleShape)
                         .clickable(onClick = onClose)
                         .semantics { contentDescription = "Close ${tab.title}" },
                     contentAlignment = Alignment.Center
@@ -705,9 +849,66 @@ private fun TabGridCard(
                     Icon(
                         Icons.Rounded.Close,
                         contentDescription = null,
-                        modifier = Modifier.size(SkinkSizes.iconSm),
+                        modifier = Modifier.size(16.dp),
                         tint = SkinkThemeTokens.semantic.mutedText
                     )
+                }
+            }
+            // Preview / domain body below header
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, end = 10.dp, bottom = 10.dp)
+            ) {
+                if (preview != null && !preview.isRecycled) {
+                    Image(
+                        bitmap = preview.asImageBitmap(),
+                        contentDescription = "Preview of ${tab.title.ifBlank { "tab" }}",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp)),
+                        contentScale = ContentScale.Crop,
+                        alignment = Alignment.TopCenter
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainer),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = hostOf(tab.url).ifBlank { "New tab" },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SkinkThemeTokens.semantic.mutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp)
+                        )
+                    }
+                }
+                val group = tab.groupName
+                if (group != null) {
+                    Spacer(Modifier.height(4.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .background(SkinkGroupColors.colorOf(tab.groupColor ?: org.skink.browser.data.TabGroupColor.BLUE), CircleShape)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = group,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isActive) MaterialTheme.colorScheme.primary else SkinkThemeTokens.semantic.mutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }
@@ -751,18 +952,14 @@ private fun TabListRow(
                 Spacer(Modifier.width(SkinkSpacing.sm))
             }
             if (preview != null && !preview.isRecycled) {
-                DisposableEffect(preview) {
-                    onDispose {
-                        if (!preview.isRecycled) preview.recycle()
-                    }
-                }
                 Image(
                     bitmap = preview.asImageBitmap(),
                     contentDescription = "Preview of ${tab.title.ifBlank { "tab" }}",
                     modifier = Modifier
                         .size(SkinkSizes.tabFaviconSize)
                         .clip(SkinkShapes.extraSmall),
-                    contentScale = ContentScale.Crop
+                    contentScale = ContentScale.Crop,
+                    alignment = Alignment.TopCenter
                 )
             } else {
                 SkinkMonogram(title = tab.title, url = tab.url, isPrivate = tab.isPrivate)

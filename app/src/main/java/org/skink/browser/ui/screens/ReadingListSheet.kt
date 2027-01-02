@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -61,6 +62,7 @@ import org.skink.browser.ui.components.SkinkStateView
 import org.skink.browser.ui.components.UiStateKind
 import org.skink.browser.ui.components.hostOf
 import org.skink.browser.ui.theme.ChromeThemeTokens
+import org.skink.browser.ui.theme.isPhoneLandscape
 import org.skink.browser.ui.theme.isTabletLayout
 import org.skink.browser.ui.theme.SkinkSizes
 
@@ -98,10 +100,12 @@ fun ReadingListOverlay(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
+                .displayCutoutPadding()
                 .imePadding()
                 .clickable(onClick = onDismiss)
         ) {
             val isTablet = isTabletLayout(maxWidth)
+            val phoneLandscape = isPhoneLandscape(maxWidth)
             Surface(
                 modifier = if (isTablet) {
                     Modifier
@@ -141,7 +145,7 @@ fun ReadingListOverlay(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(chrome.toolbar)
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                            .padding(horizontal = 16.dp, vertical = if (phoneLandscape) 4.dp else 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(

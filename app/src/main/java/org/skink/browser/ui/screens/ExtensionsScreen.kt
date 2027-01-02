@@ -1,8 +1,11 @@
 package org.skink.browser.ui.screens
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -42,6 +45,7 @@ import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -52,11 +56,14 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -97,9 +104,20 @@ fun ExtensionsScreen(
     onRemove: (ExtensionItem) -> Unit = {},
     onOpenOptions: (ExtensionItem) -> Unit = {},
     onTriggerAction: (ExtensionActionItem) -> Unit = {},
+    onTriggerPopupById: ((String, String) -> Unit)? = null,
+    onTogglePinned: ((String, String) -> Unit)? = null,
+    onClearStatusMessage: () -> Unit = {},
     showBack: Boolean = true
 ) {
     val chrome = ChromeThemeTokens.colors
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(extState.statusMessage) {
+        val msg = extState.statusMessage
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            onClearStatusMessage()
+        }
+    }
     var selectedId by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
     var showErrors by remember { mutableStateOf(false) }
@@ -128,12 +146,14 @@ fun ExtensionsScreen(
                 onSetAllowedInPrivate = { onSetAllowedInPrivate(ext, it) },
                 onOpenOptions = { onOpenOptions(ext) },
                 onTriggerAction = onTriggerAction,
+                onTriggerPopupById = onTriggerPopupById,
                 onCheckUpdates = onCheckUpdates,
                 onRequestRemove = { pendingRemove = ext }
             )
         }
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -161,6 +181,7 @@ fun ExtensionsScreen(
                         onSetAllowedInPrivate = onSetAllowedInPrivate,
                         onOpenOptions = onOpenOptions,
                         onTriggerAction = onTriggerAction,
+                        onTogglePinned = onTogglePinned,
                         onRequestRemove = { pendingRemove = it },
                         onShowErrors = { showErrors = true }
                     )
@@ -202,10 +223,19 @@ fun ExtensionsScreen(
                 onSetAllowedInPrivate = onSetAllowedInPrivate,
                 onOpenOptions = onOpenOptions,
                 onTriggerAction = onTriggerAction,
+                onTogglePinned = onTogglePinned,
                 onRequestRemove = { pendingRemove = it },
                 onShowErrors = { showErrors = true }
             )
         }
+    }
+    SnackbarHost(
+        hostState = snackbarHostState,
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .navigationBarsPadding()
+            .padding(12.dp)
+    )
     }
 
     if (showErrors) {
@@ -289,6 +319,7 @@ private fun ExtensionListPane(
     onSetAllowedInPrivate: (ExtensionItem, Boolean) -> Unit,
     onOpenOptions: (ExtensionItem) -> Unit,
     onTriggerAction: (ExtensionActionItem) -> Unit,
+    onTogglePinned: ((String, String) -> Unit)? = null,
     onRequestRemove: (ExtensionItem) -> Unit,
     onShowErrors: () -> Unit
 ) {
@@ -451,8 +482,10 @@ private fun ExtensionListPane(
                         ext = ext,
                         isSelected = isSelected,
                         hasAction = extActions.isNotEmpty(),
+                        isPinned = ext.id in extState.pinnedIds,
                         onClick = { onSelect(ext.id) },
                         onSetEnabled = { onSetEnabled(ext, it) },
+                        onTogglePinned = { onTogglePinned?.invoke(ext.id, ext.name) },
                         onTriggerAction = { extActions.firstOrNull()?.let(onTriggerAction) },
                         onOpenOptions = { onOpenOptions(ext) },
                         onTogglePrivate = { onSetAllowedInPrivate(ext, !ext.allowedInPrivate) },
@@ -469,8 +502,10 @@ private fun ExtensionCard(
     ext: ExtensionItem,
     isSelected: Boolean,
     hasAction: Boolean,
+    isPinned: Boolean = false,
     onClick: () -> Unit,
     onSetEnabled: (Boolean) -> Unit,
+    onTogglePinned: () -> Unit = {},
     onTriggerAction: () -> Unit,
     onOpenOptions: () -> Unit,
     onTogglePrivate: () -> Unit,
@@ -485,7 +520,7 @@ private fun ExtensionCard(
                 if (isSelected) {
                     Modifier.border(1.5.dp, chrome.omniboxFocusRing, RoundedCornerShape(16.dp))
                 } else {
-                    Modifier.border(0.5.dp, chrome.tabDivider.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                    Modifier
                 }
             )
             .clickable(onClick = onClick),
@@ -504,12 +539,22 @@ private fun ExtensionCard(
                         .background(chrome.omnibox),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Extension,
-                        contentDescription = null,
-                        tint = if (ext.enabled) chrome.omniboxFocusRing else chrome.iconTint,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    val bmp = ext.icon
+                    if (bmp != null && !bmp.isRecycled) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = null,
+                            modifier = Modifier.size(28.dp),
+                            contentScale = ContentScale.Fit
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Extension,
+                            contentDescription = null,
+                            tint = if (ext.enabled) chrome.omniboxFocusRing else chrome.iconTint,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -563,8 +608,9 @@ private fun ExtensionCard(
                 if (hasAction) {
                     ExtensionCircleButton(
                         icon = Icons.Rounded.PushPin,
-                        contentDescription = "Open popup or action for ${ext.name}",
-                        onClick = onTriggerAction
+                        contentDescription = if (isPinned) "Unpin ${ext.name} from toolbar" else "Pin ${ext.name} to toolbar",
+                        tint = if (isPinned) chrome.omniboxFocusRing else chrome.iconTint,
+                        onClick = onTogglePinned
                     )
                 }
                 if (!ext.optionsPageUrl.isNullOrBlank()) {
@@ -641,6 +687,7 @@ private fun ExtensionDetailPane(
     onSetAllowedInPrivate: (Boolean) -> Unit,
     onOpenOptions: () -> Unit,
     onTriggerAction: (ExtensionActionItem) -> Unit,
+    onTriggerPopupById: ((String, String) -> Unit)? = null,
     onCheckUpdates: () -> Unit,
     onRequestRemove: () -> Unit
 ) {
@@ -698,12 +745,22 @@ private fun ExtensionDetailPane(
                             .background(chrome.omnibox),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Extension,
-                            contentDescription = null,
-                            tint = chrome.omniboxFocusRing,
-                            modifier = Modifier.size(24.dp)
-                        )
+                        val bmp = ext.icon
+                        if (bmp != null && !bmp.isRecycled) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = null,
+                                modifier = Modifier.size(34.dp),
+                                contentScale = ContentScale.Fit
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Extension,
+                                contentDescription = null,
+                                tint = chrome.omniboxFocusRing,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -741,7 +798,7 @@ private fun ExtensionDetailPane(
                 SettingsSwitchRow(
                     title = "Allow in private browsing",
                     subtitle = "Run this extension in private tabs",
-                    icon = Icons.Rounded.VisibilityOff,
+                    icon = if (ext.allowedInPrivate) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
                     checked = ext.allowedInPrivate,
                     onCheckedChange = onSetAllowedInPrivate
                 )
@@ -752,30 +809,52 @@ private fun ExtensionDetailPane(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (!ext.optionsPageUrl.isNullOrBlank()) {
-                        OutlinedButton(onClick = onOpenOptions) {
-                            Icon(Icons.Rounded.OpenInBrowser, null, modifier = Modifier.size(16.dp))
+                        Surface(
+                            shape = CircleShape,
+                            color = chrome.omnibox,
+                            modifier = Modifier.clip(CircleShape).clickable(onClick = onOpenOptions)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.OpenInBrowser, null, tint = chrome.iconTint, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Options", style = MaterialTheme.typography.labelLarge, color = chrome.primaryText)
+                            }
+                        }
+                    }
+                    if (actions.isNotEmpty() || onTriggerPopupById != null) {
+                        Surface(
+                            shape = CircleShape,
+                            color = chrome.omniboxFocusRing.copy(alpha = if (actions.isNotEmpty()) 0.16f else 0.08f),
+                            modifier = Modifier.clip(CircleShape).clickable {
+                                if (actions.isNotEmpty()) onTriggerAction(actions.first())
+                                else onTriggerPopupById?.invoke(ext.id, ext.name)
+                            }
+                        ) {
+                            Text(
+                                "Open popup",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (actions.isNotEmpty()) chrome.omniboxFocusRing else chrome.secondaryText,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = chrome.omnibox,
+                        modifier = Modifier.clip(CircleShape).clickable(onClick = onCheckUpdates)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.Refresh, null, tint = chrome.iconTint, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Options")
+                            Text("Check updates", style = MaterialTheme.typography.labelLarge, color = chrome.primaryText)
                         }
                     }
-                    if (actions.isNotEmpty()) {
-                        OutlinedButton(onClick = { onTriggerAction(actions.first()) }) {
-                            Text("Open popup")
-                        }
-                    }
-                    OutlinedButton(onClick = onCheckUpdates) {
-                        Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Check updates")
-                    }
-                }
-                if (statusMessage != null) {
-                    Text(
-                        statusMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = chrome.secondaryText,
-                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
-                    )
                 }
             }
 

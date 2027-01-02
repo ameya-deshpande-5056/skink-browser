@@ -35,6 +35,30 @@ data class TorrentPolicySettings(
     val moveCompletedToDir: String = ""
 )
 
+data class MagnetMetadata(
+    val magnetUri: String,
+    val torrentBytes: ByteArray,
+    val infoHash: String,
+    val name: String,
+    val totalBytes: Long,
+    val pieceSizeBytes: Long,
+    val files: List<TorrentFileEntry>
+) {
+    override fun equals(other: Any?): Boolean =
+        this === other || (other is MagnetMetadata && magnetUri == other.magnetUri && infoHash == other.infoHash && name == other.name && totalBytes == other.totalBytes && pieceSizeBytes == other.pieceSizeBytes && files == other.files && torrentBytes.contentEquals(other.torrentBytes))
+
+    override fun hashCode(): Int {
+        var result = magnetUri.hashCode()
+        result = 31 * result + torrentBytes.contentHashCode()
+        result = 31 * result + infoHash.hashCode()
+        result = 31 * result + name.hashCode()
+        result = 31 * result + totalBytes.hashCode()
+        result = 31 * result + pieceSizeBytes.hashCode()
+        result = 31 * result + files.hashCode()
+        return result
+    }
+}
+
 enum class TorrentFilePriority(val label: String) {
     IGNORE("Skip"),
     LOW("Low"),
@@ -169,6 +193,14 @@ class TorrentEngine(
             activeSeeds(2)
             setInteger(settings_pack.int_types.max_queued_disk_bytes.swigValue(), policy.cacheSizeBlocks * 16 * 1024)
             setEnableDht(true)
+            setString(
+                settings_pack.string_types.dht_bootstrap_nodes.swigValue(),
+                "router.bittorrent.com:6881,router.utorrent.com:6881,dht.transmissionbt.com:6881,dht.aelitis.com:6881"
+            )
+            setString(
+                settings_pack.string_types.listen_interfaces.swigValue(),
+                "0.0.0.0:0,[::]:0"
+            )
             setBoolean(settings_pack.bool_types.enable_lsd.swigValue(), false)
             setInteger(settings_pack.int_types.in_enc_policy.swigValue(), settings_pack.enc_policy.pe_enabled.swigValue())
             setInteger(settings_pack.int_types.out_enc_policy.swigValue(), settings_pack.enc_policy.pe_enabled.swigValue())
@@ -176,6 +208,7 @@ class TorrentEngine(
         val mgr = SessionManager()
         mgr.start(SessionParams(sp))
         session = mgr
+        android.util.Log.d("SkinkTorrent", "Session started: running=${mgr.isRunning}")
         // Torrents restored from disk were listed before a session existed. Add them now.
         _torrents.value.forEach { item -> runCatching { restoreHandleLocked(mgr, item) } }
         startPolling()
@@ -309,11 +342,12 @@ class TorrentEngine(
         streaming: Boolean = false,
         moveCompletedToDir: String = "",
         isPrivateTab: Boolean = false,
-        selectedIndices: Set<Int>? = null
+        selectedIndices: Set<Int>? = null,
+        filePriorities: Map<Int, TorrentFilePriority>? = null
     ): Result<String> = runCatching {
         addTorrentFileFromBytes(
             torrentBytes, saveDir, sequential, streaming,
-            moveCompletedToDir, isPrivateTab, selectedIndices
+            moveCompletedToDir, isPrivateTab, selectedIndices, filePriorities
         )
     }
 
@@ -324,7 +358,8 @@ class TorrentEngine(
         streaming: Boolean,
         moveCompletedToDir: String,
         isPrivateTab: Boolean,
-        selectedIndices: Set<Int>?
+        selectedIndices: Set<Int>?,
+        filePriorities: Map<Int, TorrentFilePriority>? = null
     ): String {
         val info = TorrentInfo(torrentBytes)
         val files = info.files()
@@ -335,9 +370,14 @@ class TorrentEngine(
         }
         saveDir.mkdirs()
         val mgr = ensureSessionRunning()
-        val priorities = Array(files.numFiles()) { idx ->
-            if (selectedIndices == null || idx in selectedIndices) Priority.DEFAULT else Priority.IGNORE
+        val resolvedPriorities = Array(files.numFiles()) { idx ->
+            when {
+                filePriorities != null -> filePriorities[idx] ?: TorrentFilePriority.NORMAL
+                selectedIndices == null || idx in selectedIndices -> TorrentFilePriority.NORMAL
+                else -> TorrentFilePriority.IGNORE
+            }
         }
+        val priorities = Array(files.numFiles()) { idx -> resolvedPriorities[idx].toLibtorrent() }
         val useSequential = sequential || streaming
         val flags = if (useSequential) org.libtorrent4j.TorrentFlags.SEQUENTIAL_DOWNLOAD else org.libtorrent4j.swig.torrent_flags_t()
         mgr.download(info, saveDir, null, priorities, null, flags)
@@ -347,16 +387,17 @@ class TorrentEngine(
         if (handle != null) {
             handles[id] = handle
             if (useSequential) handle.setFlags(org.libtorrent4j.TorrentFlags.SEQUENTIAL_DOWNLOAD)
-            if (streaming && files.numFiles() > 0) {
+            if (streaming && files.numFiles() > 0 && resolvedPriorities[0] != TorrentFilePriority.IGNORE) {
                 runCatching { handle.filePriority(0, org.libtorrent4j.Priority.TOP_PRIORITY) }
             }
         }
         saveTorrentMetadataIfAllowed(id, isPrivateTab, torrentBytes)
         val entryList = (0 until files.numFiles()).map { idx ->
-            val selected = selectedIndices == null || idx in selectedIndices
+            val prio = resolvedPriorities[idx]
             TorrentFileEntry(
-                idx, files.filePath(idx), files.fileSize(idx), selected = selected,
-                priority = if (selected) TorrentFilePriority.NORMAL else TorrentFilePriority.IGNORE
+                idx, files.filePath(idx), files.fileSize(idx),
+                selected = prio != TorrentFilePriority.IGNORE,
+                priority = prio
             )
         }
         _torrents.update {
@@ -380,6 +421,70 @@ class TorrentEngine(
         }
         persist()
         return id
+    }
+
+    /** Current DHT node count reported by the live libtorrent session (0 if idle). */
+    fun dhtNodesCount(): Long = runCatching { session?.stats()?.dhtNodes() ?: 0L }.getOrDefault(0L)
+
+    /**
+     * Fetches torrent metadata for a magnet link without starting payload piece downloads.
+     * Validates the torrent root name and every internal relative path via [TorrentPathValidator].
+     */
+    suspend fun fetchMagnetMetadata(
+        magnetUri: String,
+        timeoutSec: Int = 60,
+        saveDir: File = defaultSaveDir
+    ): Result<MagnetMetadata> = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        runCatching {
+            val cleaned = magnetUri.trim()
+            require(cleaned.startsWith("magnet:", ignoreCase = true)) { "Invalid magnet URI" }
+            saveDir.mkdirs()
+            val mgr = ensureSessionRunning()
+            // Give the freshly started session a brief moment to bind sockets & bootstrap DHT.
+            var waitedMs = 0L
+            while (mgr.stats().dhtNodes() <= 0L && waitedMs < 3_000L) {
+                delay(250L)
+                waitedMs += 250L
+            }
+            android.util.Log.d(
+                "SkinkTorrent",
+                "fetchMagnet start: running=${mgr.isRunning} dhtNodes=${mgr.stats().dhtNodes()} saveDir=${saveDir.absolutePath} writable=${saveDir.canWrite()}"
+            )
+            val raw = mgr.fetchMagnet(cleaned, timeoutSec, saveDir)
+            if (raw == null) {
+                android.util.Log.w(
+                    "SkinkTorrent",
+                    "fetchMagnet returned null: running=${mgr.isRunning} dhtNodes=${mgr.stats().dhtNodes()}"
+                )
+                error(
+                    "Could not fetch torrent metadata (DHT nodes: ${mgr.stats().dhtNodes()}). " +
+                        "Check your network or try adding it to the queue to keep retrying."
+                )
+            }
+            val info = TorrentInfo(raw)
+            val files = info.files()
+            require(TorrentPathValidator.isSafeEntryPath(info.name())) { "Unsafe torrent name: ${info.name()}" }
+            val entries = (0 until files.numFiles()).map { idx ->
+                val path = files.filePath(idx)
+                require(TorrentPathValidator.isSafeEntryPath(path)) { "Unsafe path in torrent: $path" }
+                TorrentFileEntry(
+                    index = idx,
+                    path = path,
+                    sizeBytes = files.fileSize(idx),
+                    selected = true,
+                    priority = TorrentFilePriority.NORMAL
+                )
+            }
+            MagnetMetadata(
+                magnetUri = magnetUri,
+                torrentBytes = raw,
+                infoHash = info.infoHash().toHex(),
+                name = info.name(),
+                totalBytes = info.totalSize(),
+                pieceSizeBytes = info.pieceLength().toLong(),
+                files = entries
+            )
+        }
     }
 
     fun addMagnet(

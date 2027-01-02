@@ -8,13 +8,18 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,6 +41,7 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -45,6 +51,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -90,6 +97,15 @@ import org.skink.browser.ui.theme.SkinkSpacing
 import org.skink.browser.ui.theme.SkinkThemeTokens
 import java.io.File
 import java.util.Locale
+
+@Composable
+private fun CompactDetailCell(label: String, value: String, modifier: Modifier = Modifier) {
+    val chrome = ChromeThemeTokens.colors
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = chrome.secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(value, style = MaterialTheme.typography.bodyMedium.tabular(), color = chrome.primaryText, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
 
 @Composable
 private fun DetailsSectionTitle(title: String) {
@@ -146,10 +162,13 @@ fun DownloadDetailsPane(
     onOpenSourcePage: () -> Unit,
     onUpdateRequest: ((DownloadRequest) -> Unit)? = null,
     onCopyText: (String) -> Unit = {},
-    onRename: (() -> Unit)? = null
+    onRename: (() -> Unit)? = null,
+    onReplaceExpiredUrl: ((String) -> Unit)? = null
 ) {
     var showMenu by remember { mutableStateOf(false) }
     var showEdit by remember { mutableStateOf(false) }
+    var showReplaceUrl by remember { mutableStateOf(false) }
+    var replaceUrlInput by remember(record.id, record.url) { mutableStateOf("") }
     val isContentUri = record.targetPath.startsWith("content://")
     val displayName = record.displayName.ifBlank {
         if (isContentUri) "Downloaded file" else File(record.targetPath).name
@@ -179,9 +198,17 @@ fun DownloadDetailsPane(
         expiredHostProviderOf(record)
     }
 
-    Surface(modifier = Modifier.fillMaxSize(), color = chrome.omnibox) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            Column(modifier = Modifier.fillMaxWidth().background(chrome.toolbar)) {
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        containerColor = chrome.omnibox,
+        contentWindowInsets = if (showBack) WindowInsets.safeDrawing else WindowInsets(0, 0, 0, 0)
+    ) { innerPadding ->
+        Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(chrome.toolbar)
+            ) {
                 DetailsTopBar(title = "Download details", showBack = showBack, onBack = onBack) {
                     Box {
                         SkinkTouchIconButton(
@@ -350,7 +377,16 @@ fun DownloadDetailsPane(
                             OutlinedButton(
                                 onClick = onOpenSourcePage,
                                 modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
-                            ) { Text("Refresh link") }
+                            ) { Text("Open source page") }
+                            if (onReplaceExpiredUrl != null) {
+                                OutlinedButton(
+                                    onClick = {
+                                        replaceUrlInput = ""
+                                        showReplaceUrl = true
+                                    },
+                                    modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                                ) { Text("Replace link") }
+                            }
                         }
                         record.status == DownloadStatus.CANCELED -> {
                             Button(
@@ -362,11 +398,20 @@ fun DownloadDetailsPane(
                             if (fileExists) {
                                 Button(
                                     onClick = onOpenWith,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                    ),
                                     modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
                                 ) {
-                                    Icon(Icons.Rounded.OpenInNew, null, modifier = Modifier.size(SkinkSizes.iconSm))
+                                    Icon(
+                                        Icons.Rounded.OpenInNew,
+                                        null,
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(SkinkSizes.iconSm)
+                                    )
                                     Spacer(Modifier.width(SkinkSpacing.xs))
-                                    Text("Open with")
+                                    Text("Open with", color = MaterialTheme.colorScheme.onPrimary)
                                 }
                             }
                             OutlinedButton(
@@ -425,47 +470,68 @@ fun DownloadDetailsPane(
 
                 SkinkSectionDivider(modifier = Modifier.padding(top = SkinkSpacing.sm))
                 DetailsSectionTitle("Transfer")
-                SkinkKeyValueRow("Status", downloadStatusLabel(record.status))
-                SkinkKeyValueRow(
-                    "Speed",
-                    if (record.status == DownloadStatus.DOWNLOADING) formatSpeed(record.speedBytesPerSec) else "Not active"
-                )
-                SkinkKeyValueRow(
-                    "Downloaded",
-                    if (record.totalBytes > 0) {
-                        "${formatBytes(record.completedBytes)} of ${formatBytes(record.totalBytes)}"
-                    } else formatBytes(record.completedBytes)
-                )
-                SkinkKeyValueRow(
-                    "Remaining",
-                    if (remainingBytes >= 0) formatBytes(remainingBytes) else "Unknown"
-                )
-                SkinkKeyValueRow(
-                    "Estimated time",
-                    if (etaSeconds >= 0) formatEta(etaSeconds) else "Not available"
-                )
-                SkinkKeyValueRow(
-                    "Connections",
-                    if (record.segments.isEmpty()) {
-                        "${record.request.segments} requested; no segment map yet"
-                    } else {
-                        val activeSegments = record.segments.count {
-                            it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.CONNECTING
+                if (record.status == DownloadStatus.COMPLETED) {
+                    val connCount = if (record.segments.isNotEmpty()) record.segments.size else record.request.segments.coerceAtLeast(1)
+                    Surface(
+                        color = chrome.activeTab,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = SkinkSpacing.lg, vertical = 4.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                CompactDetailCell("Total size", if (record.totalBytes > 0) formatBytes(record.totalBytes) else formatBytes(record.completedBytes), Modifier.weight(1f))
+                                CompactDetailCell("Connections used", connCount.toString(), Modifier.weight(1f))
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                CompactDetailCell("Average speed", if (averageSpeed > 0.0) formatSpeed(averageSpeed) else "—", Modifier.weight(1f))
+                                CompactDetailCell("Completed", formatDateTime(if (record.completedAtMs > 0) record.completedAtMs else record.updatedAtMs), Modifier.weight(1f))
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                CompactDetailCell("Started", formatDateTime(record.createdAtMs), Modifier.weight(1f))
+                                CompactDetailCell("Retries", record.retryCount.toString(), Modifier.weight(1f))
+                            }
                         }
-                        "$activeSegments active of ${record.segments.size} segments"
                     }
-                )
-                SkinkKeyValueRow(
-                    "Average speed",
-                    if (averageSpeed > 0.0) formatSpeed(averageSpeed) else "Not available"
-                )
-                SkinkKeyValueRow("Started", formatDateTime(record.createdAtMs))
-                SkinkKeyValueRow(
-                    "Completed",
-                    if (record.completedAtMs > 0) formatDateTime(record.completedAtMs) else "Not yet"
-                )
-                SkinkKeyValueRow("Last update", formatDateTime(record.updatedAtMs))
-                SkinkKeyValueRow("Retries", record.retryCount.toString())
+                } else {
+                    SkinkKeyValueRow("Status", downloadStatusLabel(record.status))
+                    SkinkKeyValueRow(
+                        "Speed",
+                        if (record.status == DownloadStatus.DOWNLOADING) formatSpeed(record.speedBytesPerSec) else "Not active"
+                    )
+                    SkinkKeyValueRow(
+                        "Downloaded",
+                        if (record.totalBytes > 0) {
+                            "${formatBytes(record.completedBytes)} of ${formatBytes(record.totalBytes)}"
+                        } else formatBytes(record.completedBytes)
+                    )
+                    SkinkKeyValueRow(
+                        "Remaining",
+                        if (remainingBytes >= 0) formatBytes(remainingBytes) else "Unknown"
+                    )
+                    SkinkKeyValueRow(
+                        "Estimated time",
+                        if (etaSeconds >= 0) formatEta(etaSeconds) else "Not available"
+                    )
+                    SkinkKeyValueRow(
+                        "Connections",
+                        if (record.segments.isEmpty()) {
+                            "${record.request.segments} requested"
+                        } else {
+                            val activeSegments = record.segments.count {
+                                it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.CONNECTING
+                            }
+                            "$activeSegments active of ${record.segments.size} segments"
+                        }
+                    )
+                    SkinkKeyValueRow("Started", formatDateTime(record.createdAtMs))
+                    SkinkKeyValueRow("Last update", formatDateTime(record.updatedAtMs))
+                    SkinkKeyValueRow("Retries", record.retryCount.toString())
+                }
 
                 SkinkSectionDivider(modifier = Modifier.padding(top = SkinkSpacing.sm))
                 DetailsSectionTitle("File")
@@ -504,16 +570,25 @@ fun DownloadDetailsPane(
                 SkinkSectionDivider(modifier = Modifier.padding(top = SkinkSpacing.sm))
                 DetailsSectionTitle("Segments (${record.segments.size})")
                 if (record.segments.isEmpty()) {
-                    Text(
-                        if (record.request.segments > 1) {
-                            "No segment map is available yet. Skink may be probing the server. If the server does not support range requests, the download uses one connection."
-                        } else {
-                            "This download uses a single connection."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SkinkThemeTokens.semantic.mutedText,
-                        modifier = Modifier.padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.xs)
-                    )
+                    if (record.status != DownloadStatus.COMPLETED) {
+                        Text(
+                            if (record.request.segments > 1) {
+                                "Waiting for server range response. If unsupported, this download uses one connection."
+                            } else {
+                                "This download uses a single connection."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SkinkThemeTokens.semantic.mutedText,
+                            modifier = Modifier.padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.xs)
+                        )
+                    } else {
+                        Text(
+                            "Completed with ${record.request.segments.coerceAtLeast(1)} connection(s).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = chrome.secondaryText,
+                            modifier = Modifier.padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.xs)
+                        )
+                    }
                 } else {
                     if (record.segments.size == 1 && record.request.segments > 1) {
                         Surface(
@@ -632,6 +707,57 @@ fun DownloadDetailsPane(
             onSave = { updated ->
                 showEdit = false
                 onUpdateRequest(updated)
+            }
+        )
+    }
+
+    if (showReplaceUrl && onReplaceExpiredUrl != null) {
+        val trimmedUrl = replaceUrlInput.trim()
+        val isValidHttp = trimmedUrl.startsWith("http://", ignoreCase = true) ||
+            trimmedUrl.startsWith("https://", ignoreCase = true)
+        AlertDialog(
+            onDismissRequest = { showReplaceUrl = false },
+            title = { Text("Replace expired link") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(SkinkSpacing.sm)) {
+                    Text(
+                        "Paste a fresh download URL from the source page to resume this transfer in place.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = chrome.secondaryText
+                    )
+                    OutlinedTextField(
+                        value = replaceUrlInput,
+                        onValueChange = { replaceUrlInput = it },
+                        label = { Text("New download URL") },
+                        placeholder = { Text("https://…") },
+                        singleLine = true,
+                        isError = trimmedUrl.isNotEmpty() && !isValidHttp,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (trimmedUrl.isNotEmpty() && !isValidHttp) {
+                        Text(
+                            "Enter an http:// or https:// URL.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = isValidHttp,
+                    onClick = {
+                        showReplaceUrl = false
+                        onReplaceExpiredUrl(trimmedUrl)
+                    },
+                    modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                ) { Text("Resume") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showReplaceUrl = false },
+                    modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                ) { Text("Cancel") }
             }
         )
     }
@@ -774,6 +900,7 @@ fun TorrentDetailsPane(
     onReannounce: () -> Unit = {},
     onSetSpeedLimits: ((Long, Long) -> Unit)? = null,
     onSetFilePriority: ((Int, TorrentFilePriority) -> Unit)? = null,
+    onSetStreaming: ((Boolean) -> Unit)? = null,
     onCopyText: (String) -> Unit = {},
     onMoveStorage: () -> Unit = {},
     stopSeedingAtRatio: Float = 1.0f
@@ -796,7 +923,12 @@ fun TorrentDetailsPane(
 
     Surface(modifier = Modifier.fillMaxSize(), color = chrome.omnibox) {
         Column(modifier = Modifier.fillMaxSize()) {
-            Column(modifier = Modifier.fillMaxWidth().background(chrome.toolbar)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(chrome.toolbar)
+                    .then(if (showBack) Modifier.statusBarsPadding() else Modifier)
+            ) {
                 DetailsTopBar(title = "Torrent details", showBack = showBack, onBack = onBack) {
                     SkinkTouchIconButton(
                         icon = Icons.Rounded.Delete,
@@ -810,6 +942,7 @@ fun TorrentDetailsPane(
                 modifier = Modifier
                     .weight(1f)
                     .verticalScroll(rememberScrollState())
+                    .then(if (showBack) Modifier.navigationBarsPadding().imePadding() else Modifier)
                     .padding(bottom = SkinkSpacing.xxl)
             ) {
                 Row(
@@ -957,7 +1090,16 @@ fun TorrentDetailsPane(
                 SkinkKeyValueRow("Connections", torrent.numConnections.toString())
                 SkinkKeyValueRow("Queue position", if (torrent.queuePosition >= 0) (torrent.queuePosition + 1).toString() else "Not queued")
                 SkinkKeyValueRow("Sequential download", if (torrent.sequential) "On" else "Off")
-                SkinkKeyValueRow("Streaming-oriented", if (torrent.streaming) "On" else "Off")
+                if (onSetStreaming != null) {
+                    SkinkSettingSwitchRow(
+                        title = "Streaming-oriented",
+                        subtitle = "Prioritize sequential pieces for playback while downloading",
+                        checked = torrent.streaming,
+                        onCheckedChange = onSetStreaming
+                    )
+                } else {
+                    SkinkKeyValueRow("Streaming-oriented", if (torrent.streaming) "On" else "Off")
+                }
                 if (torrent.moveCompletedToDir.isNotBlank()) {
                     SkinkKeyValueRow("Move after download", torrent.moveCompletedToDir)
                 }

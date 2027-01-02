@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -78,6 +79,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
@@ -91,6 +93,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -101,12 +104,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -180,6 +190,7 @@ import org.skink.browser.ui.screens.ReadingListOverlay
 import org.skink.browser.ui.screens.SettingsScreen
 import org.skink.browser.ui.screens.TabSwitcherScreen
 import org.skink.browser.ui.theme.ChromeThemeTokens
+import org.skink.browser.ui.theme.isPhoneLandscape
 import org.skink.browser.ui.theme.isTabletLayout
 import org.skink.browser.ui.theme.SkinkElevation
 import org.skink.browser.ui.theme.SkinkGroupColors
@@ -248,7 +259,9 @@ fun BrowserScreen(
     onRequestDownload: (DownloadRequest) -> Unit = { downloadScheduler.schedule(it) },
     downloadLocation: DownloadFolderAccess.LocationInfo? = null,
     onChangeDownloadFolder: (() -> Unit)? = null,
-    onUseAppDownloadFolder: (() -> Unit)? = null
+    onUseAppDownloadFolder: (() -> Unit)? = null,
+    pendingMagnetRequest: org.skink.browser.ui.screens.PendingMagnetRequest? = null,
+    onUpdatePendingMagnet: (org.skink.browser.ui.screens.PendingMagnetRequest?) -> Unit = {}
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -293,6 +306,15 @@ fun BrowserScreen(
     LaunchedEffect(showTabSwitcher) {
         if (!showTabSwitcher) tabManager.clearTabPreviews()
     }
+    LaunchedEffect(activeTab?.id, activeTab?.isLoading, activeTab?.progress) {
+        val tab = activeTab
+        if (tab != null && !tab.isLoading && tab.progress >= 100 && tab.url != "about:blank") {
+            captureActiveTabPreview()
+        }
+    }
+    LaunchedEffect(activeSession) {
+        extensionManager.setActiveTab(activeSession)
+    }
     var showMenu by remember { mutableStateOf(false) }
     var showPageInfo by remember { mutableStateOf(false) }
     var showReadingList by remember { mutableStateOf(false) }
@@ -300,6 +322,14 @@ fun BrowserScreen(
     var showFindBar by remember { mutableStateOf(false) }
     val findQueryState = rememberTextFieldState()
     var isEditingAddress by remember { mutableStateOf(false) }
+    LaunchedEffect(pendingMagnetRequest) {
+        if (pendingMagnetRequest != null) {
+            destination = SkinkDestination.DOWNLOADS
+            showTabSwitcher = false
+            isEditingAddress = false
+            showMenu = false
+        }
+    }
     var clipboardUrl by remember { mutableStateOf<String?>(null) }
     val urlInputState = remember(activeTab?.id) { TextFieldState("") }
     val addressFocusRequester = remember { FocusRequester() }
@@ -674,6 +704,15 @@ fun BrowserScreen(
                 onAddMagnet = { uri, seq, streaming ->
                     torrentEngine.addMagnet(uri, sequential = seq, streaming = streaming, isPrivateTab = activeIsPrivate)
                 },
+                onRequestMagnetSheet = { uri ->
+                    onUpdatePendingMagnet(
+                        org.skink.browser.ui.screens.PendingMagnetRequest(
+                            magnetUri = uri,
+                            isPrivateTab = activeIsPrivate
+                        )
+                    )
+                },
+                forceTorrentsFilter = pendingMagnetRequest != null,
                 onPickTorrentFile = onPickTorrentFile,
                 onPauseDownload = { downloadEngine.pause(it) },
                 onResumeDownload = { rec -> downloadEngine.enqueue(rec.request.copy(existingId = rec.id)) },
@@ -693,10 +732,16 @@ fun BrowserScreen(
                 onSetTorrentFilePriority = { id, index, priority ->
                     torrentEngine.setFilePriority(id, index, priority)
                 },
+                onSetTorrentStreaming = { id, enabled ->
+                    torrentEngine.setStreaming(id, enabled)
+                },
                 onRemoveTorrent = { id, deleteFiles -> torrentEngine.remove(id, deleteFiles) },
                 onOpenSourcePage = { url ->
                     openInBrowser()
                     tabManager.newTab(url = url)
+                },
+                onReplaceExpiredUrl = { id, newUrl ->
+                    downloadEngine.replaceExpiredUrlAndResume(id, newUrl)
                 },
                 alternateSpeedLimitBps = downloadEngine.alternateSpeedLimitBps,
                 onSetAlternateSpeedLimit = { downloadEngine.setAlternateSpeedLimit(it) },
@@ -781,6 +826,9 @@ fun BrowserScreen(
                     openInBrowser()
                 },
                 onTriggerAction = { action -> extensionManager.triggerAction(action) },
+                onTriggerPopupById = { id, name -> extensionManager.triggerExtensionPopupById(id, name) },
+                onTogglePinned = { id, name -> extensionManager.togglePinned(id, name) },
+                onClearStatusMessage = { extensionManager.clearStatusMessage() },
                 showBack = showBackForDestination
             )
 
@@ -861,6 +909,7 @@ fun BrowserScreen(
                         val chrome = ChromeThemeTokens.colors
                         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                             val isExpandedChrome = isTabletLayout(maxWidth)
+                            val compactLandscape = isPhoneLandscape(maxWidth)
                             val chromeWindowInfo = if (isExpandedChrome && windowInfo.isCompact) {
                                 windowInfo.copy(widthClass = org.skink.browser.ui.adaptive.SkinkWidthClass.MEDIUM)
                             } else if (!isExpandedChrome && !windowInfo.isCompact) {
@@ -869,8 +918,28 @@ fun BrowserScreen(
                                 windowInfo
                             }
                             val useBottomToolbar = !isExpandedChrome && settings.bottomToolbar
+                            val density = LocalDensity.current
+                            val haptic = LocalHapticFeedback.current
+                            val toolbarSwipeThresholdPx = with(density) { 56.dp.toPx() }
+                            val toolbarHeightPx = with(density) { 44.dp.toPx() }
+                            var toolbarOffsetPx by remember { mutableFloatStateOf(0f) }
+                            val collapseAllowed = compactLandscape && !uiState.isFullscreen && !isEditingAddress && !showMenu && !showFindBar
+                            LaunchedEffect(collapseAllowed) {
+                                if (!collapseAllowed) toolbarOffsetPx = 0f
+                            }
+                            val toolbarScrollConnection = remember(collapseAllowed, toolbarHeightPx) {
+                                object : NestedScrollConnection {
+                                    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                                        if (!collapseAllowed) return Offset.Zero
+                                        val delta = available.y
+                                        val next = (toolbarOffsetPx + delta).coerceIn(-toolbarHeightPx, 0f)
+                                        toolbarOffsetPx = next
+                                        return Offset.Zero
+                                    }
+                                }
+                            }
                             val toolbar: @Composable () -> Unit = {
-                                if (!uiState.isFullscreen) {
+                                if (!uiState.isFullscreen && !isEditingAddress && (!collapseAllowed || toolbarOffsetPx > -toolbarHeightPx + 1f)) {
                                     Column(modifier = Modifier.fillMaxWidth().background(chrome.toolbar)) {
                                         if (useBottomToolbar) {
                                             if (activeTab?.isLoading == true) {
@@ -887,24 +956,34 @@ fun BrowserScreen(
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .pointerInput(Unit) {
+                                                .graphicsLayer {
+                                                    translationX = (toolbarSwipeAccum * 0.35f).coerceIn(-48f, 48f)
+                                                }
+                                                .pointerInput(toolbarSwipeThresholdPx) {
+                                                    val velocityTracker = VelocityTracker()
                                                     detectHorizontalDragGestures(
                                                         onDragStart = {
                                                             toolbarSwipeAccum = 0f
                                                             toolbarSwipeTriggered = false
+                                                            velocityTracker.resetTracking()
                                                         },
                                                         onHorizontalDrag = { change, dragAmount ->
                                                             change.consume()
                                                             toolbarSwipeAccum += dragAmount
+                                                            velocityTracker.addPosition(change.uptimeMillis, change.position)
                                                             if (!toolbarSwipeTriggered) {
                                                                 when {
-                                                                    toolbarSwipeAccum >= 64f -> {
+                                                                    toolbarSwipeAccum >= toolbarSwipeThresholdPx -> {
                                                                         toolbarSwipeTriggered = true
+                                                                        captureActiveTabPreview()
+                                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                                         tabManager.switchAdjacentTab(-1)
                                                                         tabManager.showToast("Previous tab")
                                                                     }
-                                                                    toolbarSwipeAccum <= -64f -> {
+                                                                    toolbarSwipeAccum <= -toolbarSwipeThresholdPx -> {
                                                                         toolbarSwipeTriggered = true
+                                                                        captureActiveTabPreview()
+                                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                                         tabManager.switchAdjacentTab(1)
                                                                         tabManager.showToast("Next tab")
                                                                     }
@@ -912,6 +991,23 @@ fun BrowserScreen(
                                                             }
                                                         },
                                                         onDragEnd = {
+                                                            if (!toolbarSwipeTriggered) {
+                                                                val vx = velocityTracker.calculateVelocity().x
+                                                                when {
+                                                                    vx > 700f && toolbarSwipeAccum > 16f -> {
+                                                                        captureActiveTabPreview()
+                                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                        tabManager.switchAdjacentTab(-1)
+                                                                        tabManager.showToast("Previous tab")
+                                                                    }
+                                                                    vx < -700f && toolbarSwipeAccum < -16f -> {
+                                                                        captureActiveTabPreview()
+                                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                        tabManager.switchAdjacentTab(1)
+                                                                        tabManager.showToast("Next tab")
+                                                                    }
+                                                                }
+                                                            }
                                                             toolbarSwipeAccum = 0f
                                                             toolbarSwipeTriggered = false
                                                         },
@@ -956,31 +1052,11 @@ fun BrowserScreen(
                                                     }
                                                 },
                                                 onMore = { showMenu = true },
-                                                extActions = if (isExpandedChrome) extState.actions else emptyList(),
+                                                extActions = extState.actions.filter { it.extensionId in extState.pinnedIds },
                                                 onTriggerExtensionAction = { extensionManager.triggerAction(it) },
-                                                isOmniboxFocused = isEditingAddress
+                                                isOmniboxFocused = isEditingAddress,
+                                                isCompactLandscape = compactLandscape
                                             )
-                                        }
-                                        if (!isExpandedChrome && extState.actions.isNotEmpty()) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .horizontalScroll(rememberScrollState())
-                                                    .padding(horizontal = SkinkSpacing.sm, vertical = SkinkSpacing.xxs),
-                                                horizontalArrangement = Arrangement.spacedBy(SkinkSpacing.sm),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                extState.actions.forEach { act ->
-                                                    AssistChip(
-                                                        onClick = { extensionManager.triggerAction(act) },
-                                                        modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin),
-                                                        label = {
-                                                            val badge = act.badgeText?.takeIf { it.isNotBlank() }?.let { " $it" }.orEmpty()
-                                                            Text("${act.title.take(18)}$badge", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                        }
-                                                    )
-                                                }
-                                            }
                                         }
                                         if (!useBottomToolbar) {
                                             if (activeTab?.isLoading == true) {
@@ -1001,11 +1077,13 @@ fun BrowserScreen(
                             Scaffold(
                                 modifier = Modifier
                                     .fillMaxSize()
+                                    .nestedScroll(toolbarScrollConnection)
                                     .then(
                                         if (uiState.isFullscreen) Modifier
                                         else Modifier
                                             .statusBarsPadding()
                                             .navigationBarsPadding()
+                                            .displayCutoutPadding()
                                             .imePadding()
                                     ),
                                 snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -1163,25 +1241,37 @@ fun BrowserScreen(
                         else uiState.bookmarks.filter { it.title.contains(editorQuery, true) || it.url.contains(editorQuery, true) }.take(5)
                     }
                     if (isEditingAddress) {
-                        AddressEditorContent(
-                            urlInputState = urlInputState,
-                            suggestions = uiState.suggestions,
-                            historyMatches = editorHistoryMatches,
-                            bookmarkMatches = editorBookmarkMatches,
-                            clipboardUrl = clipboardUrl,
-                            searchEngines = settings.customSearchEngines,
-                            currentTemplate = settings.searchEngineTemplate,
-                            onSelectEngine = { engine ->
-                                tabManager.updateSettings { it.copy(searchEngineTemplate = engine.template) }
-                            },
-                            onOpenUrl = { url -> submitAddress(url) },
-                            onSearchQuery = { q -> submitAddress(q) },
-                            onDismiss = closeEditor,
-                            onClose = closeEditor,
-                            onVoiceSearch = onVoiceSearch,
-                            onClearSuggestions = { tabManager.clearSuggestions() },
-                            onSubmit = { submitAddress(it) }
-                        )
+                        val dockBottom = windowInfo.isCompact && settings.bottomToolbar
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.25f))
+                                .clickable(onClick = closeEditor)
+                                .imePadding(),
+                            contentAlignment = if (dockBottom) Alignment.BottomCenter else Alignment.TopCenter
+                        ) {
+                            Box(modifier = Modifier.clickable(enabled = false) {}) {
+                                AddressEditorContent(
+                                    urlInputState = urlInputState,
+                                    suggestions = uiState.suggestions,
+                                    historyMatches = editorHistoryMatches,
+                                    bookmarkMatches = editorBookmarkMatches,
+                                    clipboardUrl = clipboardUrl,
+                                    searchEngines = settings.customSearchEngines,
+                                    currentTemplate = settings.searchEngineTemplate,
+                                    onSelectEngine = { engine ->
+                                        tabManager.updateSettings { it.copy(searchEngineTemplate = engine.template) }
+                                    },
+                                    onOpenUrl = { url -> submitAddress(url) },
+                                    onSearchQuery = { q -> submitAddress(q) },
+                                    onDismiss = closeEditor,
+                                    onClose = closeEditor,
+                                    onVoiceSearch = onVoiceSearch,
+                                    onClearSuggestions = { tabManager.clearSuggestions() },
+                                    onSubmit = { submitAddress(it) }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1296,6 +1386,42 @@ fun BrowserScreen(
                 tabManager.closeReaderMode()
             }
         )
+    }
+
+    if (extState.isInstalling && extState.pendingPrompt == null) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = if (settings.bottomToolbar && !windowInfo.isTablet) 72.dp else 20.dp),
+            contentAlignment = Alignment.BottomCenter
+        ) {
+            Surface(
+                shape = androidx.compose.foundation.shape.CircleShape,
+                color = ChromeThemeTokens.colors.activeTab,
+                tonalElevation = SkinkElevation.bar,
+                shadowElevation = 6.dp
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    androidx.compose.material3.CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = ChromeThemeTokens.colors.omniboxFocusRing
+                    )
+                    Text(
+                        text = extState.installStatusMessage ?: "Downloading and preparing extension…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ChromeThemeTokens.colors.primaryText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
     }
 
     extState.pendingPrompt?.let { prompt -> ExtensionInstallDialog(prompt) }
@@ -1514,7 +1640,10 @@ fun BrowserScreen(
     }
 
     if (showMenu) {
-        ModalBottomSheet(onDismissRequest = { showMenu = false }) {
+        ModalBottomSheet(
+            onDismissRequest = { showMenu = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = windowInfo.isLandscape)
+        ) {
             BrowserMenuContent(
                 isBookmarked = isBookmarked,
                 hasPage = activeTab?.url?.let { it != "about:blank" } == true,
@@ -1601,7 +1730,10 @@ fun BrowserScreen(
             runCatching { android.net.Uri.parse(url).host }.getOrNull().orEmpty()
         }.orEmpty()
         val siteSetting = uiState.siteSettings.firstOrNull { it.host.equals(host, ignoreCase = true) }
-        ModalBottomSheet(onDismissRequest = { showPageInfo = false }) {
+        ModalBottomSheet(
+            onDismissRequest = { showPageInfo = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = windowInfo.isLandscape)
+        ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     "Page information",
@@ -1624,7 +1756,10 @@ fun BrowserScreen(
     }
 
     uiState.contextMenu?.let { cm ->
-        ModalBottomSheet(onDismissRequest = { tabManager.clearContextMenu() }) {
+        ModalBottomSheet(
+            onDismissRequest = { tabManager.clearContextMenu() },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = windowInfo.isLandscape)
+        ) {
             PageContextMenuContent(
                 element = cm,
                 onOpenInCurrentTab = { url ->
@@ -1739,14 +1874,35 @@ fun BrowserScreen(
     }
 
     if (showPasswords) {
-        ModalBottomSheet(onDismissRequest = { showPasswords = false }) {
+        var showAddPasswordDialog by remember { mutableStateOf(false) }
+        var newOrigin by remember { mutableStateOf("") }
+        var newUsername by remember { mutableStateOf("") }
+        var newPassword by remember { mutableStateOf("") }
+        ModalBottomSheet(
+            onDismissRequest = { showPasswords = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = windowInfo.isLandscape)
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(SkinkSpacing.lg)
                     .verticalScroll(rememberScrollState())
             ) {
-                Text("Passwords, autofill and data", style = MaterialTheme.typography.titleMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Passwords, autofill and data", style = MaterialTheme.typography.titleMedium)
+                    TextButton(
+                        onClick = {
+                            newOrigin = activeTab?.url?.let { runCatching { java.net.URI(it).host }.getOrNull() }.orEmpty()
+                            newUsername = ""
+                            newPassword = ""
+                            showAddPasswordDialog = true
+                        }
+                    ) { Text("Add") }
+                }
                 Spacer(Modifier.height(SkinkSpacing.xs))
                 Text(
                     "Passkeys are not working until Google approves ${BuildConfig.APPLICATION_ID} for privileged browser access.",
@@ -1758,7 +1914,29 @@ fun BrowserScreen(
                     Text("No saved passwords yet.", style = MaterialTheme.typography.bodyMedium)
                 } else {
                     uiState.vault.credentials.forEach { c ->
-                        Text("${c.origin} · ${c.username}", style = MaterialTheme.typography.bodyMedium)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = SkinkSpacing.xs),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(c.origin, style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    c.username,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SkinkThemeTokens.semantic.mutedText
+                                )
+                            }
+                            TextButton(onClick = {
+                                copyPlainText(context, "Username", c.username)
+                                tabManager.showToast("Username copied")
+                            }) { Text("User") }
+                            TextButton(onClick = {
+                                copyPlainText(context, "Password", c.password)
+                                tabManager.showToast("Password copied")
+                            }) { Text("Copy") }
+                        }
                     }
                 }
                 Spacer(Modifier.height(SkinkSpacing.md))
@@ -1804,6 +1982,100 @@ fun BrowserScreen(
                 Spacer(Modifier.height(SkinkSpacing.xl))
             }
         }
+        if (showAddPasswordDialog) {
+            val canSave = newOrigin.isNotBlank() && newUsername.isNotBlank() && newPassword.isNotBlank()
+            AlertDialog(
+                onDismissRequest = { showAddPasswordDialog = false },
+                title = { Text("Add saved password") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(SkinkSpacing.sm)) {
+                        OutlinedTextField(
+                            value = newOrigin,
+                            onValueChange = { newOrigin = it },
+                            label = { Text("Site or domain") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = newUsername,
+                            onValueChange = { newUsername = it },
+                            label = { Text("Username or email") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = newPassword,
+                            onValueChange = { newPassword = it },
+                            label = { Text("Password") },
+                            singleLine = true,
+                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = canSave,
+                        onClick = {
+                            tabManager.addCredential(newOrigin.trim(), newUsername.trim(), newPassword)
+                            showAddPasswordDialog = false
+                            tabManager.showToast("Password saved")
+                        }
+                    ) { Text("Save") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showAddPasswordDialog = false }) { Text("Cancel") }
+                }
+            )
+        }
+    }
+    pendingMagnetRequest?.let { magnetReq ->
+        org.skink.browser.ui.screens.MagnetAddSheet(
+            magnetUri = magnetReq.magnetUri,
+            isPrivateTab = magnetReq.isPrivateTab,
+            baseFolderLabel = resolvedDownloadLocation.label.ifBlank { "Downloads" },
+            sortDownloadsByType = settings.categorizeDownloadsByType,
+            torrentPolicy = TorrentPolicySettings(
+                askBeforeAdding = settings.askBeforeAddingTorrent,
+                uploadOnlyOnUnmetered = settings.torrentUploadOnlyOnUnmetered,
+                stopSeedingAtRatio = settings.torrentStopSeedingRatio,
+                maxConnections = settings.torrentMaxConnections,
+                cacheSizeBlocks = torrentEngine.policy.cacheSizeBlocks,
+                moveCompletedToDir = settings.torrentMoveCompletedToDir
+            ),
+            fetchMetadata = { uri -> torrentEngine.fetchMagnetMetadata(uri) },
+            dhtNodesProvider = { torrentEngine.dhtNodesCount() },
+            onDismiss = { onUpdatePendingMagnet(null) },
+            onConfirm = { metadata, filePriorities, seq, stream ->
+                val result = torrentEngine.addTorrentFile(
+                    torrentBytes = metadata.torrentBytes,
+                    sequential = seq,
+                    streaming = stream,
+                    isPrivateTab = magnetReq.isPrivateTab,
+                    filePriorities = filePriorities
+                )
+                onUpdatePendingMagnet(null)
+                result.onSuccess {
+                    tabManager.showToast("Added ${metadata.name}")
+                }.onFailure { err ->
+                    tabManager.showToast("Could not add torrent: ${err.message ?: "unknown error"}")
+                }
+            },
+            onAddWithoutMetadata = { seq, stream ->
+                val result = torrentEngine.addMagnet(
+                    magnetUri = magnetReq.magnetUri,
+                    sequential = seq,
+                    streaming = stream,
+                    isPrivateTab = magnetReq.isPrivateTab
+                )
+                onUpdatePendingMagnet(null)
+                result.onSuccess {
+                    tabManager.showToast("Added magnet to queue — retrying metadata")
+                }.onFailure { err ->
+                    tabManager.showToast("Could not add magnet: ${err.message ?: "unknown error"}")
+                }
+            }
+        )
     }
 }
 

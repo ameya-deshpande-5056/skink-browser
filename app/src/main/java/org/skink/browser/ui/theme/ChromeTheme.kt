@@ -1,5 +1,6 @@
 package org.skink.browser.ui.theme
 
+import android.content.res.Configuration
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
@@ -17,6 +18,16 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun isTabletLayout(maxWidth: Dp): Boolean =
     LocalConfiguration.current.smallestScreenWidthDp >= 600 && maxWidth >= 600.dp
+
+/**
+ * Returns true on phones rotated into landscape (`!isTabletLayout && ORIENTATION_LANDSCAPE`),
+ * letting UI chrome tighten vertical height and handle camera cutouts without altering
+ * portrait phones or tablets.
+ */
+@Composable
+fun isPhoneLandscape(maxWidth: Dp): Boolean =
+    !isTabletLayout(maxWidth) &&
+        LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
 /**
  * Chrome Refresh (Material 3) inspired surface and content tokens for Skink Browser's

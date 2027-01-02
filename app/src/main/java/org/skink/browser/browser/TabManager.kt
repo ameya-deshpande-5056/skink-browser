@@ -771,7 +771,7 @@ class TabManager(
 
             override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
                 val uri = response.uri
-                if (uri.startsWith("magnet:?", ignoreCase = true)) {
+                if (uri.startsWith("magnet:", ignoreCase = true)) {
                     onExternalMagnet(uri, isPrivate)
                     return
                 }
@@ -788,6 +788,17 @@ class TabManager(
                         isPrivateTab = isPrivate
                     )
                 )
+            }
+        }
+
+        session.translationsSessionDelegate = object : org.mozilla.geckoview.TranslationsController.SessionTranslation.Delegate {
+            override fun onTranslationStateChange(
+                session: GeckoSession,
+                translationState: org.mozilla.geckoview.TranslationsController.SessionTranslation.TranslationState?
+            ) {
+                translationState?.detectedLanguages?.let { detected ->
+                    detectedLanguages[tabId] = detected
+                }
             }
         }
 
@@ -910,21 +921,24 @@ class TabManager(
     }
 
     fun setTabPreview(tabId: String, bitmap: Bitmap?) {
+        val isPrivate = _state.value.tabs.firstOrNull { it.id == tabId }?.isPrivate == true
+        if (bitmap == null) {
+            TabThumbnailCache.evict(tabId)
+        } else {
+            TabThumbnailCache.put(tabId, bitmap, isPrivate = isPrivate)
+        }
         _state.update { s ->
-            s.copy(tabPreviews = TabManager.setTabPreview(s.tabPreviews, tabId, bitmap))
+            s.copy(tabPreviews = TabThumbnailCache.snapshot())
         }
     }
 
     /**
-     * Clears all tab previews and recycles their bitmaps. Call only when the tab
-     * switcher is closed, so no preview is still being drawn.
+     * Refreshes preview snapshot from the in-memory LRU cache without recycling shared bitmaps.
      */
     fun clearTabPreviews() {
-        _state.update { s ->
-            s.tabPreviews.values.forEach { bitmap ->
-                if (!bitmap.isRecycled) bitmap.recycle()
-            }
-            s.copy(tabPreviews = emptyMap())
+        // Keep thumbnails cached in TabThumbnailCache; only clear private entries if no private tabs exist.
+        if (_state.value.tabs.none { it.isPrivate }) {
+            TabThumbnailCache.clearPrivate()
         }
     }
 
@@ -961,10 +975,14 @@ class TabManager(
         if (closing.isEmpty()) return
         val cachedStates = closing.associate { it.id to savedSessionStates.remove(it.id) }
         closing.forEach { sessions.remove(it.id)?.close() }
+        TabThumbnailCache.evictAll(ids)
         _state.update { s ->
             val remaining = s.tabs.filterNot { it.id in ids }
+            if (remaining.none { it.isPrivate }) {
+                TabThumbnailCache.clearPrivate()
+            }
             val nextActive = if (s.activeTabId in ids) remaining.lastOrNull()?.id else s.activeTabId
-            val updatedPreviews = TabManager.removeTabPreviews(s.tabPreviews, ids)
+            val updatedPreviews = TabThumbnailCache.snapshot()
             val newlyClosed = closing
                 .filter { !it.isPrivate && it.url != "about:blank" }
                 .map { tab ->
@@ -1061,7 +1079,7 @@ class TabManager(
     }
 
     fun handleMagnet(url: String, isPrivate: Boolean = false) {
-        if (url.startsWith("magnet:?", ignoreCase = true)) onExternalMagnet(url, isPrivate)
+        if (url.startsWith("magnet:", ignoreCase = true)) onExternalMagnet(url, isPrivate)
     }
 
     fun requestAddressBarFocus() {
@@ -1079,6 +1097,12 @@ class TabManager(
     fun loadInput(input: String) {
         val trimmed = input.trim()
         if (trimmed.isEmpty()) return
+        if (trimmed.startsWith("magnet:", ignoreCase = true)) {
+            val activeIsPrivate = _state.value.tabs.firstOrNull { it.id == _state.value.activeTabId }?.isPrivate == true
+            onExternalMagnet(trimmed, activeIsPrivate)
+            clearSuggestions()
+            return
+        }
         val targetUrl = resolveInputToUrl(trimmed, _state.value.settings.searchEngineTemplate)
         getActiveSession()?.loadUri(targetUrl)
         clearSuggestions()
@@ -1181,12 +1205,30 @@ class TabManager(
         _state.update { it.copy(readerArticle = null) }
     }
 
-    fun translateCurrentPage(targetLang: String = "en") {
+    private val detectedLanguages = mutableMapOf<String, org.mozilla.geckoview.TranslationsController.SessionTranslation.DetectedLanguages>()
+
+    fun translateCurrentPage(targetLang: String = java.util.Locale.getDefault().language.ifBlank { "en" }) {
+        val tabId = _state.value.activeTabId ?: return
         val session = getActiveSession() ?: return
-        session.sessionTranslation?.translate("", targetLang, null)?.accept(
+        val detected = detectedLanguages[tabId]
+        val fromLang = detected?.docLangTag?.takeIf { it.isNotBlank() }
+        if (fromLang == null) {
+            showToast("Page language not detected yet — wait for the page to finish loading.")
+            return
+        }
+        if (detected.isDocLangTagSupported == false) {
+            showToast("On-device translation does not support '$fromLang' yet.")
+            return
+        }
+        if (fromLang.equals(targetLang, ignoreCase = true) || fromLang.substringBefore('-').equals(targetLang.substringBefore('-'), ignoreCase = true)) {
+            showToast("This page is already in $targetLang.")
+            return
+        }
+        showToast("Translating $fromLang → $targetLang…")
+        session.sessionTranslation?.translate(fromLang, targetLang, null)?.accept(
             { showToast("Translated page to $targetLang") },
-            { err -> showToast("Translation unavailable: ${err?.message ?: "offline/unsupported"}") }
-        )
+            { err -> showToast("Translation failed: ${err?.message ?: "model unavailable"}") }
+        ) ?: showToast("On-device translation is unavailable on this device.")
     }
 
     fun saveCurrentPageAsPdf(destFile: File) {

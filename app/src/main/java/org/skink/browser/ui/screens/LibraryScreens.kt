@@ -210,9 +210,7 @@ fun BookmarksScreen(
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = chrome.activeTab,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .border(0.5.dp, chrome.tabDivider.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 filtered.forEachIndexed { index, bookmark ->

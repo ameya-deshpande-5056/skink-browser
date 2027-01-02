@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -59,6 +60,7 @@ import androidx.compose.ui.unit.sp
 import org.skink.browser.browser.ReaderArticle
 import org.skink.browser.ui.components.hostOf
 import org.skink.browser.ui.theme.ChromeThemeTokens
+import org.skink.browser.ui.theme.isPhoneLandscape
 import org.skink.browser.ui.theme.isTabletLayout
 
 private enum class ReaderTone(val label: String, val bg: Color, val fg: Color, val muted: Color) {
@@ -101,16 +103,19 @@ fun ReaderModeOverlay(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
+                .displayCutoutPadding()
         ) {
             val isTablet = isTabletLayout(maxWidth)
+            val phoneLandscape = isPhoneLandscape(maxWidth)
             val horizontalPad = if (isTablet) 24.dp else 20.dp
+            val readingMaxWidth = if (phoneLandscape) 640.dp else 680.dp
 
             Column(modifier = Modifier.fillMaxSize()) {
                 // Floating pill toolbar at top
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .padding(horizontal = 12.dp, vertical = if (phoneLandscape) 4.dp else 10.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Surface(
@@ -233,7 +238,7 @@ fun ReaderModeOverlay(
                 ) {
                     Column(
                         modifier = Modifier
-                            .widthIn(max = 680.dp)
+                            .widthIn(max = readingMaxWidth)
                             .fillMaxWidth()
                             .padding(horizontal = horizontalPad, vertical = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)

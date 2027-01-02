@@ -154,8 +154,7 @@ internal fun SettingsGroupCard(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp)
-                .border(0.5.dp, chrome.tabDivider.copy(alpha = 0.45f), RoundedCornerShape(16.dp)),
+                .padding(horizontal = 12.dp),
             shape = RoundedCornerShape(16.dp),
             color = chrome.activeTab
         ) {

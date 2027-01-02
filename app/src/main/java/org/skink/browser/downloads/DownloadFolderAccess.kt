@@ -164,12 +164,74 @@ object DownloadFolderAccess {
      * Copies [source] into the selected SAF tree using a stream. The desired display
      * name and extension are kept. Existing files follow [policy] explicitly.
      */
+    private val subfolderLock = Any()
+
+    /**
+     * Resolves or creates a single category subfolder under [rootDocId], synchronized to prevent
+     * duplicate folders (e.g. `Videos (1)`) under concurrent downloads. Falls back to [rootDocId]
+     * if the provider does not support directory creation or lookup fails.
+     */
+    private fun resolveTargetDirDocId(
+        context: Context,
+        tree: Uri,
+        rootDocId: String,
+        categorySubfolder: String?
+    ): String {
+        val folderName = categorySubfolder?.trim()?.takeIf { it.isNotEmpty() } ?: return rootDocId
+        return synchronized(subfolderLock) {
+            runCatching {
+                val rootChildren = queryChildrenWithMime(context, tree, rootDocId)
+                val existingDir = rootChildren.firstOrNull {
+                    it.second.equals(folderName, ignoreCase = false) &&
+                        it.third == DocumentsContract.Document.MIME_TYPE_DIR
+                }
+                if (existingDir != null) {
+                    existingDir.first
+                } else {
+                    val rootUri = DocumentsContract.buildDocumentUriUsingTree(tree, rootDocId)
+                    val created = DocumentsContract.createDocument(
+                        context.contentResolver,
+                        rootUri,
+                        DocumentsContract.Document.MIME_TYPE_DIR,
+                        folderName
+                    ) ?: return@runCatching rootDocId
+                    DocumentsContract.getDocumentId(created)
+                }
+            }.getOrDefault(rootDocId)
+        }
+    }
+
+    private fun queryChildrenWithMime(context: Context, tree: Uri, parentDocId: String): List<Triple<String, String, String>> {
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentDocId)
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE
+        )
+        val out = mutableListOf<Triple<String, String, String>>()
+        context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+            val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+            while (cursor.moveToNext()) {
+                val id = if (idIdx >= 0) cursor.getString(idIdx).orEmpty() else ""
+                val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
+                val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx).orEmpty() else ""
+                if (id.isNotBlank() && name.isNotBlank()) {
+                    out.add(Triple(id, name, mime))
+                }
+            }
+        }
+        return out
+    }
+
     fun publishFile(
         context: Context,
         treeUri: String,
         source: File,
         desiredName: String,
-        policy: FileConflictPolicy
+        policy: FileConflictPolicy,
+        categorySubfolder: String? = null
     ): Result<PublishedDocument> {
         if (treeUri.isBlank() || !hasPersistedWritePermission(context, treeUri)) {
             return Result.failure(IllegalStateException(ACCESS_LOST_MESSAGE))
@@ -182,10 +244,11 @@ object DownloadFolderAccess {
         val resolver = context.contentResolver
         val treeDocId = runCatching { DocumentsContract.getTreeDocumentId(tree) }
             .getOrElse { return Result.failure(IllegalStateException(FOLDER_UNAVAILABLE_MESSAGE, it)) }
-        val parentUri = DocumentsContract.buildDocumentUriUsingTree(tree, treeDocId)
+        val targetDocId = resolveTargetDirDocId(context, tree, treeDocId, categorySubfolder)
+        val parentUri = DocumentsContract.buildDocumentUriUsingTree(tree, targetDocId)
         val desired = DownloadCategories.safeSuggestedFilename(desiredName.ifBlank { source.name })
 
-        val children = runCatching { queryChildren(context, tree, treeDocId) }
+        val children = runCatching { queryChildren(context, tree, targetDocId) }
             .getOrElse { return Result.failure(mapStorageError(it)) }
         val existing = children.firstOrNull { it.second == desired }
         val existingNames = children.map { it.second }.toSet()

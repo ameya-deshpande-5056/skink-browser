@@ -86,6 +86,7 @@ class MainActivity : FragmentActivity() {
     private var showDownloadFolderPrompt by mutableStateOf(false)
     private var downloadFolderPromptReason by mutableStateOf(DownloadFolderPromptReason.FIRST_DOWNLOAD)
     private var folderAccessVersion by mutableStateOf(0)
+    private var pendingMagnetRequest by mutableStateOf<org.skink.browser.ui.screens.PendingMagnetRequest?>(null)
 
     private val singleFileLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         pendingFileCallback?.invoke(uri?.let { arrayOf(it) })
@@ -175,6 +176,7 @@ class MainActivity : FragmentActivity() {
         torrentEngine = app.torrentEngine
         val startupSettings = storage.loadSettings()
         downloadEngine.setDownloadTreeUri(startupSettings.downloadTreeUri)
+        downloadEngine.setCategorizeDownloadsByType(startupSettings.categorizeDownloadsByType)
         downloadEngine.defaultDohUrl = startupSettings.downloadDohUrl()
         downloadEngine.defaultProxyUrl = startupSettings.proxyUrl
         torrentEngine.updatePolicy(
@@ -252,12 +254,11 @@ class MainActivity : FragmentActivity() {
                 }
             },
             onExternalMagnet = { magnet, isPrivate ->
-                if (!isPrivate && !torrentEngine.policy.askBeforeAdding) {
-                    torrentEngine.addMagnet(magnet, isPrivateTab = false)
-                } else {
-                    runOnUiThread {
-                        Toast.makeText(this@MainActivity, "Open Downloads to confirm magnet link", Toast.LENGTH_LONG).show()
-                    }
+                runOnUiThread {
+                    pendingMagnetRequest = org.skink.browser.ui.screens.PendingMagnetRequest(
+                        magnetUri = magnet,
+                        isPrivateTab = isPrivate
+                    )
                 }
             },
             onRequestFileUpload = { mimeTypes, multiple, cb ->
@@ -293,6 +294,9 @@ class MainActivity : FragmentActivity() {
             },
             onCloseTab = { session ->
                 tabManager.closeSession(session)
+            },
+            onBindAllSessions = {
+                extMgr?.let { em -> tabManager.bindAllSessions { em.bindSessionDelegates(it) } }
             }
         )
         extMgr = mgr
@@ -336,8 +340,9 @@ class MainActivity : FragmentActivity() {
                 )
             }
 
-            LaunchedEffect(uiState.settings.downloadTreeUri) {
+            LaunchedEffect(uiState.settings.downloadTreeUri, uiState.settings.categorizeDownloadsByType) {
                 downloadEngine.setDownloadTreeUri(uiState.settings.downloadTreeUri)
+                downloadEngine.setCategorizeDownloadsByType(uiState.settings.categorizeDownloadsByType)
                 folderAccessVersion++
             }
 
@@ -364,7 +369,25 @@ class MainActivity : FragmentActivity() {
                 if (!uiState.settings.onboardingCompleted) {
                     OnboardingScreen(
                         onRequestPermissions = { perms -> permLauncher.launch(perms) },
-                        onFinish = { tabManager.updateSettings { it.copy(onboardingCompleted = true) } }
+                        onFinish = { tabManager.updateSettings { it.copy(onboardingCompleted = true) } },
+                        initialFolderUri = uiState.settings.downloadTreeUri,
+                        initialFolderLabel = uiState.settings.downloadFolderLabel,
+                        onDownloadFolderSelected = { uriStr, label ->
+                            val previous = tabManager.state.value.settings.downloadTreeUri
+                            if (previous.isNotBlank() && previous != uriStr) {
+                                DownloadFolderAccess.releasePersistablePermission(this@MainActivity, previous)
+                            }
+                            tabManager.updateSettings {
+                                it.copy(
+                                    downloadTreeUri = uriStr,
+                                    downloadFolderLabel = label,
+                                    downloadFolderPrompted = true
+                                )
+                            }
+                            downloadEngine.setDownloadTreeUri(uriStr)
+                            lastNotifiedLostTreeUri = null
+                            folderAccessVersion++
+                        }
                     )
                 } else {
                     BrowserScreen(
@@ -407,6 +430,8 @@ class MainActivity : FragmentActivity() {
                             }
                             try {
                                 voiceSearchLauncher.launch(intent)
+                            } catch (_: android.content.ActivityNotFoundException) {
+                                tabManager.showToast("No speech recognition app installed. Install Speech Services or the Google app.")
                             } catch (_: Exception) {
                                 tabManager.showToast("Voice search unavailable")
                             }
@@ -417,7 +442,9 @@ class MainActivity : FragmentActivity() {
                         onRequestDownload = { req -> scheduleWithDownloadFolder { downloadScheduler.schedule(req) } },
                         downloadLocation = downloadLocation,
                         onChangeDownloadFolder = { chooseDownloadFolderFromSettings() },
-                        onUseAppDownloadFolder = { applyAppDownloadFolder() }
+                        onUseAppDownloadFolder = { applyAppDownloadFolder() },
+                        pendingMagnetRequest = pendingMagnetRequest,
+                        onUpdatePendingMagnet = { pendingMagnetRequest = it }
                     )
                     pendingTorrent?.let { selection ->
                         TorrentFileSelectionDialog(
@@ -491,6 +518,9 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
+        if (tabManager.state.value.settings.biometricLockPrivateTabs) {
+            org.skink.browser.browser.TabThumbnailCache.clearPrivate()
+        }
         tabManager.persistSession()
     }
 

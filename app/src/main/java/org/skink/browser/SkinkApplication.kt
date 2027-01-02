@@ -28,6 +28,7 @@ class SkinkApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        org.skink.browser.features.DiagnosticsStore.installCrashHandler(this)
         // Remove temporary .torrent picks left by older builds or after a crash.
         TorrentEngine.cleanupStalePickedTorrentFiles(cacheDir)
     }

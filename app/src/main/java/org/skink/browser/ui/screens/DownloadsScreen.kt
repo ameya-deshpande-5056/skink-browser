@@ -92,6 +92,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -182,6 +183,8 @@ fun DownloadsScreen(
     onBack: () -> Unit,
     onAddDownload: (DownloadRequest) -> Unit,
     onAddMagnet: (uri: String, sequential: Boolean, streaming: Boolean) -> Unit,
+    onRequestMagnetSheet: ((String) -> Unit)? = null,
+    forceTorrentsFilter: Boolean = false,
     onPickTorrentFile: () -> Unit,
     onPauseDownload: (String) -> Unit,
     onResumeDownload: (DownloadRecord) -> Unit,
@@ -193,8 +196,10 @@ fun DownloadsScreen(
     onReannounceTorrent: (String) -> Unit = {},
     onSetTorrentSpeedLimits: ((String, Long, Long) -> Unit)? = null,
     onSetTorrentFilePriority: ((String, Int, TorrentFilePriority) -> Unit)? = null,
+    onSetTorrentStreaming: ((String, Boolean) -> Unit)? = null,
     onRemoveTorrent: (id: String, deleteFiles: Boolean) -> Unit,
     onOpenSourcePage: (String) -> Unit,
+    onReplaceExpiredUrl: ((String, String) -> Unit)? = null,
     alternateSpeedLimitBps: Long = 0L,
     onSetAlternateSpeedLimit: (Long) -> Unit = {},
     queueNames: List<String> = listOf("Main"),
@@ -253,7 +258,10 @@ fun DownloadsScreen(
         }
     }
 
-    var filter by remember { mutableStateOf(DownloadFilter.ALL) }
+    var filter by remember { mutableStateOf(if (forceTorrentsFilter) DownloadFilter.TORRENTS else DownloadFilter.ALL) }
+    LaunchedEffect(forceTorrentsFilter) {
+        if (forceTorrentsFilter) filter = DownloadFilter.TORRENTS
+    }
     var selectedQueue by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
     var sort by remember { mutableStateOf(DownloadSort.DATE) }
@@ -438,7 +446,9 @@ fun DownloadsScreen(
             },
             onStartMagnet = { uri, sequential, streaming ->
                 showAddDialog = false
-                if (isPrivateTab || askBeforeAddingTorrent) {
+                if (onRequestMagnetSheet != null) {
+                    onRequestMagnetSheet(uri)
+                } else if (isPrivateTab || askBeforeAddingTorrent) {
                     pendingMagnetConfirm = uri to (sequential to streaming)
                 } else {
                     onAddMagnet(uri, sequential, streaming)
@@ -630,7 +640,13 @@ fun DownloadsScreen(
                     onOpenSourcePage = { onOpenSourcePage(rec.request.refreshTarget.ifBlank { rec.url }) },
                     onUpdateRequest = onUpdateDownload?.let { updater -> { req -> updater(rec, req) } },
                     onCopyText = { copyText("Download link", it) },
-                    onRename = { requestRename(rec) }
+                    onRename = { requestRename(rec) },
+                    onReplaceExpiredUrl = onReplaceExpiredUrl?.let { replacer ->
+                        { newUrl ->
+                            replacer(rec.id, newUrl)
+                            showMessage("Link updated — resuming download")
+                        }
+                    }
                 )
             } else {
                 val torrent = detailTorrent
@@ -649,6 +665,9 @@ fun DownloadsScreen(
                         },
                         onSetFilePriority = onSetTorrentFilePriority?.let { setPriority ->
                             { index, priority -> setPriority(torrent.id, index, priority) }
+                        },
+                        onSetStreaming = onSetTorrentStreaming?.let { setStream ->
+                            { enabled -> setStream(torrent.id, enabled) }
                         },
                         onCopyText = { copyText("Copied", it) },
                         onMoveStorage = {
@@ -824,7 +843,13 @@ fun DownloadsScreen(
                                             { req -> updater(detailRecord, req) }
                                         },
                                         onCopyText = { copyText("Download link", it) },
-                                        onRename = { requestRename(detailRecord) }
+                                        onRename = { requestRename(detailRecord) },
+                                        onReplaceExpiredUrl = onReplaceExpiredUrl?.let { replacer ->
+                                            { newUrl ->
+                                                replacer(detailRecord.id, newUrl)
+                                                showMessage("Link updated — resuming download")
+                                            }
+                                        }
                                     )
                                     detailTorrent != null -> TorrentDetailsPane(
                                         torrent = detailTorrent,
@@ -840,6 +865,9 @@ fun DownloadsScreen(
                                         },
                                         onSetFilePriority = onSetTorrentFilePriority?.let { setPriority ->
                                             { index, priority -> setPriority(detailTorrent.id, index, priority) }
+                                        },
+                                        onSetStreaming = onSetTorrentStreaming?.let { setStream ->
+                                            { enabled -> setStream(detailTorrent.id, enabled) }
                                         },
                                         onCopyText = { copyText("Copied", it) },
                                         onMoveStorage = {
@@ -1619,7 +1647,7 @@ private fun DownloadRowItem(
                     if (isCurrent || isSelected) {
                         Modifier.border(1.5.dp, chrome.omniboxFocusRing, RoundedCornerShape(16.dp))
                     } else {
-                        Modifier.border(0.5.dp, chrome.tabDivider.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                        Modifier
                     }
                 )
                 .combinedClickable(onClick = onClick, onLongClick = onLongClick)
@@ -1874,7 +1902,7 @@ private fun TorrentRowItem(
                     if (isCurrent || isSelected) {
                         Modifier.border(1.5.dp, chrome.omniboxFocusRing, RoundedCornerShape(16.dp))
                     } else {
-                        Modifier.border(0.5.dp, chrome.tabDivider.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                        Modifier
                     }
                 )
                 .combinedClickable(onClick = onClick, onLongClick = onLongClick)

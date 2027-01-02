@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -1018,6 +1020,12 @@ private fun SettingsCategoryContent(
                     }
                     SkinkSectionDivider()
                     SkinkSectionHeader("Download engine")
+                    SkinkSettingSwitchRow(
+                        title = "Sort downloads into subfolders",
+                        subtitle = "Group saved files into Videos, Music, Images, Documents, Compressed, Programs, Torrents, and General",
+                        checked = settings.categorizeDownloadsByType,
+                        onCheckedChange = { v -> onUpdateSettings { it.copy(categorizeDownloadsByType = v) } }
+                    )
                     Text(
                         "Downloads use multiple segments when the server supports ranged requests. Not every server supports segmented downloads, and more connections do not always mean faster speeds.",
                         style = MaterialTheme.typography.bodySmall,
@@ -1276,53 +1284,294 @@ private fun SettingsCategoryContent(
                 }
 
                 SettingsCategory.ABOUT -> {
-                    SkinkSectionHeader("About Skink")
-                    Text(
-                        "Skink Browser ${BuildConfig.VERSION_NAME}",
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.xs)
-                    )
-                    Text(
-                        "Package: ${BuildConfig.APPLICATION_ID}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SkinkThemeTokens.semantic.mutedText,
-                        modifier = Modifier.padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.xs)
-                    )
-                    SkinkSectionDivider()
-                    SkinkSectionHeader("Diagnostics")
-                    Text(
-                        (if (settings.safeBrowsingEnabled) "Safe Browsing is active." else "Safe Browsing is off.") +
-                            " Passkeys are not working until Google approves ${BuildConfig.APPLICATION_ID} for privileged browser access.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SkinkThemeTokens.semantic.mutedText,
-                        modifier = Modifier.padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.xs)
-                    )
-                    Text(
-                        "Web engine: GeckoView (Manifest V2 and V3 extensions). Torrent engine: libtorrent4j.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SkinkThemeTokens.semantic.mutedText,
-                        modifier = Modifier.padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.xs)
-                    )
-                    if (AppUpdater.isBuildStale()) {
-                        Text(
-                            "This build is over 60 days old. Check GitHub Releases for an update.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.xs)
+                    val context = androidx.compose.ui.platform.LocalContext.current
+                    val scope = androidx.compose.runtime.rememberCoroutineScope()
+                    var reports by remember { mutableStateOf(org.skink.browser.features.DiagnosticsStore.listReports(context)) }
+                    var viewingReport by remember { mutableStateOf<java.io.File?>(null) }
+                    var showReleaseNotes by remember { mutableStateOf(false) }
+                    var confirmClearLogs by remember { mutableStateOf(false) }
+                    var pendingExportFile by remember { mutableStateOf<java.io.File?>(null) }
+                    val exportLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/plain")
+                    ) { uri ->
+                        val src = pendingExportFile
+                        pendingExportFile = null
+                        if (uri != null && src != null && src.exists()) {
+                            runCatching {
+                                context.contentResolver.openOutputStream(uri)?.use { out ->
+                                    src.inputStream().use { input -> input.copyTo(out) }
+                                }
+                            }.onSuccess {
+                                android.widget.Toast.makeText(context, "Saved ${src.name}", android.widget.Toast.LENGTH_SHORT).show()
+                            }.onFailure {
+                                android.widget.Toast.makeText(context, "Failed to save log", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+
+                    SettingsGroupCard(title = "About Skink") {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                "Skink Browser ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = chrome.primaryText
+                            )
+                            Text(
+                                "Package: ${BuildConfig.APPLICATION_ID}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = chrome.secondaryText
+                            )
+                            Text(
+                                "Android ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT}) · ${android.os.Build.SUPPORTED_ABIS.firstOrNull().orEmpty()}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = chrome.secondaryText
+                            )
+                            if (AppUpdater.isBuildStale()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    "This build is over 60 days old. Check GitHub Releases for an update.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = onCheckUpdates,
+                                modifier = Modifier.fillMaxWidth().sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                            ) { Text("Check for updates (${BuildConfig.VERSION_NAME})") }
+                            OutlinedButton(
+                                onClick = { showReleaseNotes = true },
+                                modifier = Modifier.fillMaxWidth().sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                            ) { Text("Release notes & changelog") }
+                            Text(
+                                "Updates are downloaded from GitHub Releases and verified before installation.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = chrome.secondaryText
+                            )
+                        }
+                    }
+
+                    SettingsGroupCard(title = "Diagnostics") {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                (if (settings.safeBrowsingEnabled) "Safe Browsing is active." else "Safe Browsing is off.") +
+                                    " Passkeys are not working until Google approves ${BuildConfig.APPLICATION_ID} for privileged browser access.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = chrome.secondaryText
+                            )
+                            Text(
+                                "Cookie prompts are handled via content-blocker filter lists rather than an engine banner toggle.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = chrome.secondaryText
+                            )
+                        }
+                    }
+
+                    SettingsGroupCard(title = "External components & dependencies") {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            org.skink.browser.features.DiagnosticsStore.components.forEachIndexed { idx, comp ->
+                                if (idx > 0) SettingsRowDivider()
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            comp.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = chrome.primaryText
+                                        )
+                                        if (comp.license.isNotBlank()) {
+                                            Text(
+                                                comp.license,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = chrome.secondaryText
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        comp.version,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                        color = chrome.omniboxFocusRing
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    SettingsGroupCard(title = "Logs & crash reports") {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                "Logs and crash reports are saved locally on your device. Nothing is uploaded automatically.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = chrome.secondaryText
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                            val result = org.skink.browser.features.DiagnosticsStore.captureLogSnapshot(context)
+                                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                                reports = org.skink.browser.features.DiagnosticsStore.listReports(context)
+                                                result.onSuccess { f ->
+                                                    android.widget.Toast.makeText(context, "Saved ${f.name}", android.widget.Toast.LENGTH_SHORT).show()
+                                                }.onFailure { err ->
+                                                    android.widget.Toast.makeText(context, "Log capture failed: ${err.message}", android.widget.Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f).sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                                ) {
+                                    Text("Record log snapshot")
+                                }
+                                if (reports.isNotEmpty()) {
+                                    OutlinedButton(
+                                        onClick = { confirmClearLogs = true },
+                                        modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                                    ) { Text("Clear all") }
+                                }
+                            }
+                            if (reports.isEmpty()) {
+                                Text(
+                                    "No saved logs or crash reports yet.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = chrome.secondaryText
+                                )
+                            } else {
+                                reports.forEach { file ->
+                                    SettingsRowDivider()
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { viewingReport = file }
+                                            .padding(vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                file.name,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = chrome.primaryText,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                "${(file.length() / 1024L).coerceAtLeast(1L)} KB",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                                color = chrome.secondaryText
+                                            )
+                                        }
+                                        TextButton(onClick = {
+                                            pendingExportFile = file
+                                            exportLauncher.launch(file.name)
+                                        }) { Text("Save") }
+                                        TextButton(onClick = {
+                                            val text = runCatching { file.readText() }.getOrDefault("")
+                                            val share = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(android.content.Intent.EXTRA_SUBJECT, file.name)
+                                                putExtra(android.content.Intent.EXTRA_TEXT, text.take(100_000))
+                                            }
+                                            context.startActivity(android.content.Intent.createChooser(share, "Share log"))
+                                        }) { Text("Share") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    viewingReport?.let { file ->
+                        val preview = remember(file) {
+                            runCatching { file.readText().take(20_000) }.getOrDefault("Could not read file.")
+                        }
+                        AlertDialog(
+                            onDismissRequest = { viewingReport = null },
+                            title = { Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            text = {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 360.dp)
+                                        .verticalScroll(rememberScrollState())
+                                ) {
+                                    Text(
+                                        preview,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace),
+                                        color = chrome.primaryText
+                                    )
+                                }
+                            },
+                            confirmButton = {
+                                TextButton(onClick = { viewingReport = null }) { Text("Close") }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = {
+                                    org.skink.browser.features.DiagnosticsStore.deleteReport(file)
+                                    reports = org.skink.browser.features.DiagnosticsStore.listReports(context)
+                                    viewingReport = null
+                                }) { Text("Delete") }
+                            }
                         )
                     }
-                    SkinkSectionDivider()
-                    SkinkSectionHeader("Updates")
-                    OutlinedButton(
-                        onClick = onCheckUpdates,
-                        modifier = Modifier.padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.sm).fillMaxWidth().sizeIn(minHeight = SkinkSpacing.touchTargetMin)
-                    ) { Text("Check for updates (${BuildConfig.VERSION_NAME})") }
-                    Text(
-                        "Updates are downloaded from GitHub Releases and verified before installation.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SkinkThemeTokens.semantic.mutedText,
-                        modifier = Modifier.padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.xs)
-                    )
+
+                    if (showReleaseNotes) {
+                        val changelogMd = remember {
+                            runCatching {
+                                context.assets.open("CHANGELOG.md").bufferedReader().use { it.readText() }
+                            }.getOrDefault("# Changelog\n\nNo bundled release notes found.")
+                        }
+                        AlertDialog(
+                            onDismissRequest = { showReleaseNotes = false },
+                            title = { Text("Release notes & changelog") },
+                            text = {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 460.dp)
+                                        .verticalScroll(rememberScrollState())
+                                ) {
+                                    org.skink.browser.ui.components.SimpleMarkdownView(markdown = changelogMd)
+                                }
+                            },
+                            confirmButton = {
+                                TextButton(onClick = { showReleaseNotes = false }) { Text("Close") }
+                            }
+                        )
+                    }
+
+                    if (confirmClearLogs) {
+                        AlertDialog(
+                            onDismissRequest = { confirmClearLogs = false },
+                            title = { Text("Clear all saved logs?") },
+                            text = { Text("This deletes ${reports.size} saved log and crash report file(s) from this device.") },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    org.skink.browser.features.DiagnosticsStore.clearAll(context)
+                                    reports = emptyList()
+                                    confirmClearLogs = false
+                                }) { Text("Clear all") }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { confirmClearLogs = false }) { Text("Cancel") }
+                            }
+                        )
+                    }
                 }
             }
         }

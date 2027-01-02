@@ -126,6 +126,7 @@ data class BrowserSettings(
     val downloadTreeUri: String = "",
     val downloadFolderLabel: String = "",
     val downloadFolderPrompted: Boolean = false,
+    val categorizeDownloadsByType: Boolean = true,
     val startShortcuts: List<StartShortcut> = listOf(
         StartShortcut("DuckDuckGo", "https://duckduckgo.com"),
         StartShortcut("Wikipedia", "https://en.wikipedia.org"),

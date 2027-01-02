@@ -1,10 +1,13 @@
 package org.skink.browser.ui
 
 import android.net.Uri
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -68,8 +71,10 @@ import org.skink.browser.ui.theme.SkinkThemeTokens
 
 private val ExpandedToolbarHeight: Dp = 46.dp
 private val CompactToolbarHeight: Dp = 56.dp
+private val CompactLandscapeToolbarHeight: Dp = 44.dp
 private val ExpandedOmniboxHeight: Dp = 34.dp
 private val CompactOmniboxHeight: Dp = 40.dp
+private val CompactLandscapeOmniboxHeight: Dp = 34.dp
 private val ExpandedIconButtonSize: Dp = 32.dp
 private val ExpandedIconSize: Dp = 18.dp
 private val CompactIconSize: Dp = 20.dp
@@ -97,13 +102,23 @@ fun BrowserToolbarContent(
     onMore: () -> Unit,
     extActions: List<ExtensionActionItem> = emptyList(),
     onTriggerExtensionAction: (ExtensionActionItem) -> Unit = {},
-    isOmniboxFocused: Boolean = false
+    isOmniboxFocused: Boolean = false,
+    isCompactLandscape: Boolean = false
 ) {
     val chrome = ChromeThemeTokens.colors
     val isExpanded = !windowInfo.isCompact
-    val toolbarHeight = if (isExpanded) ExpandedToolbarHeight else CompactToolbarHeight
-    val omniboxHeight = if (isExpanded) ExpandedOmniboxHeight else CompactOmniboxHeight
-    val iconSize = if (isExpanded) ExpandedIconSize else CompactIconSize
+    val compactSlim = !isExpanded && isCompactLandscape
+    val toolbarHeight = when {
+        isExpanded -> ExpandedToolbarHeight
+        compactSlim -> CompactLandscapeToolbarHeight
+        else -> CompactToolbarHeight
+    }
+    val omniboxHeight = when {
+        isExpanded -> ExpandedOmniboxHeight
+        compactSlim -> CompactLandscapeOmniboxHeight
+        else -> CompactOmniboxHeight
+    }
+    val iconSize = if (isExpanded || compactSlim) ExpandedIconSize else CompactIconSize
     val httpsOnlyActive = when (settings.httpsOnly) {
         HttpsOnlyOption.ALL -> true
         HttpsOnlyOption.PRIVATE_ONLY -> activeTab?.isPrivate == true
@@ -123,7 +138,7 @@ fun BrowserToolbarContent(
             icon = Icons.AutoMirrored.Rounded.ArrowBack,
             contentDescription = "Back",
             enabled = activeTab?.canGoBack == true,
-            isExpanded = isExpanded,
+            isExpanded = isExpanded || compactSlim,
             iconSize = iconSize,
             onClick = onBack
         )
@@ -211,12 +226,18 @@ fun BrowserToolbarContent(
         }
 
         if (!isExpanded) {
+            extActions.take(3).forEach { act ->
+                ExtensionToolbarBadgeButton(
+                    action = act,
+                    onClick = { onTriggerExtensionAction(act) }
+                )
+            }
             ToolbarCircleIconButton(
                 icon = if (activeTab?.isLoading == true) Icons.Rounded.Close else Icons.Rounded.Refresh,
                 contentDescription = if (activeTab?.isLoading == true) "Stop loading" else "Reload",
                 enabled = true,
-                isExpanded = false,
-                iconSize = CompactIconSize,
+                isExpanded = compactSlim,
+                iconSize = iconSize,
                 onClick = onReloadOrStop
             )
         } else {
@@ -325,7 +346,7 @@ fun BrowserToolbarContent(
             icon = Icons.Rounded.MoreVert,
             contentDescription = "More options",
             enabled = true,
-            isExpanded = isExpanded,
+            isExpanded = isExpanded || compactSlim,
             iconSize = iconSize,
             onClick = onMore
         )
@@ -383,10 +404,9 @@ private fun ExtensionToolbarBadgeButton(
     Box(
         modifier = Modifier
             .size(ExpandedIconButtonSize)
-            .clip(CircleShape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
-                indication = ripple(bounded = true, radius = 16.dp),
+                indication = ripple(bounded = false, radius = 16.dp),
                 role = Role.Button,
                 onClick = onClick
             )
@@ -397,36 +417,47 @@ private fun ExtensionToolbarBadgeButton(
             modifier = Modifier
                 .size(22.dp)
                 .clip(RoundedCornerShape(6.dp))
-                .background(chrome.newTabButtonBg),
+                .background(if (action.icon != null) Color.Transparent else chrome.newTabButtonBg),
             contentAlignment = Alignment.Center
         ) {
-            Text(
-                text = monogram,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold
-                ),
-                color = chrome.primaryText,
-                maxLines = 1
-            )
+            val iconBmp = action.icon
+            if (iconBmp != null && !iconBmp.isRecycled) {
+                Image(
+                    bitmap = iconBmp.asImageBitmap(),
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                    contentScale = ContentScale.Fit
+                )
+            } else {
+                Text(
+                    text = monogram,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = chrome.primaryText,
+                    maxLines = 1
+                )
+            }
         }
         if (badge != null) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
+                    .padding(bottom = 1.dp, end = 1.dp)
                     .clip(RoundedCornerShape(4.dp))
-                    .background(chrome.omniboxFocusRing)
-                    .padding(horizontal = 3.dp),
+                    .background(MaterialTheme.colorScheme.primary)
+                    .padding(horizontal = 3.dp, vertical = 1.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = badge.take(3),
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 8.sp,
-                        lineHeight = 9.sp,
+                        fontSize = 9.sp,
+                        lineHeight = 10.sp,
                         fontWeight = FontWeight.Bold
                     ),
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.onPrimary,
                     maxLines = 1
                 )
             }
