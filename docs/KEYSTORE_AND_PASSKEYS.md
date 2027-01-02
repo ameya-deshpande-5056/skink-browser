@@ -15,7 +15,7 @@ Losing `skink-release.jks` or its passwords permanently breaks all future in-app
 
 1. **Copy the keystore file** (`/home/ameya/.skink-keys/skink-release.jks`) to at least **two** offline locations (e.g., an encrypted USB drive and an encrypted password-manager attachment).
 2. **Store the passwords and alias** (`storePassword`, `keyPassword`, `keyAlias = skink`) in your password manager alongside the SHA-256 fingerprint above.
-3. **For GitHub Actions CI:** Encode the keystore as base64 and add these 4 repository secrets:
+3. **For GitHub Actions CI:** The 4 required repository secrets are configured (`SKINK_KEYSTORE_BASE64`, `SKINK_KEYSTORE_PASSWORD`, `SKINK_KEY_ALIAS`, `SKINK_KEY_PASSWORD`). If rotating or migrating repos:
    - `SKINK_KEYSTORE_BASE64`: `base64 -w0 /home/ameya/.skink-keys/skink-release.jks`
    - `SKINK_KEYSTORE_PASSWORD`
    - `SKINK_KEY_ALIAS` (`skink`)
@@ -46,5 +46,5 @@ On Android 14+, GeckoView (`WebAuthnCredentialManager`) calls Android's `Credent
 
 ## 3. Known Limitations & Measured APK Sizes
 - **Passkeys:** Not working until Google privileged browser approval is granted.
-- **Safe Browsing & Live Device Tests:** Configured in `SkinkApplication`, wired in `TabManager`, and unit/screenshot-tested locally, but **not yet runtime-tested on a physical device**.
-- **Release APK Size (Measured with GeckoView 162 + `ffmpeg-ssl` + `libtorrent4j` + R8):** `app-arm64-v8a-release.apk` = **240 MB**, `app-armeabi-v7a-release.apk` = **194 MB**.
+- **Safe Browsing & Live Device Tests:** Configured in `SkinkApplication`, wired in `TabManager`, and unit/screenshot-tested locally. Live Safe Browsing interstitial verification remains pending on a physical device.
+- **APK Size Note:** `packaging.jniLibs.useLegacyPackaging = true` (`extractNativeLibs="true"`) is enabled for all builds to deflate `.so` files inside APKs (debug `arm64-v8a` APK dropped from 707 MB → 266 MB with ABI split → 147 MB compressed). Pre-legacy-packaging release APKs measured **240 MB** (`arm64-v8a`) and **194 MB** (`armeabi-v7a`); updated release sizes will be reflected in the `v0.0.1` GitHub Release assets.
