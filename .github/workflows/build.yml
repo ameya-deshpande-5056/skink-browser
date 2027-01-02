@@ -86,7 +86,10 @@ jobs:
           SKINK_KEYSTORE_PASSWORD: ${{ secrets.SKINK_KEYSTORE_PASSWORD }}
           SKINK_KEY_ALIAS: ${{ secrets.SKINK_KEY_ALIAS }}
           SKINK_KEY_PASSWORD: ${{ secrets.SKINK_KEY_PASSWORD }}
-        run: ./gradlew --no-daemon assembleRelease -PsingleAbi=arm64-v8a
+        run: |
+          ./gradlew --no-daemon assembleRelease -PsingleAbi=arm64-v8a
+          mkdir -p dist
+          cp app/build/outputs/apk/release/*arm64-v8a*.apk dist/
 
       - name: Build armeabi-v7a release APK
         env:
@@ -95,12 +98,16 @@ jobs:
           SKINK_KEYSTORE_PASSWORD: ${{ secrets.SKINK_KEYSTORE_PASSWORD }}
           SKINK_KEY_ALIAS: ${{ secrets.SKINK_KEY_ALIAS }}
           SKINK_KEY_PASSWORD: ${{ secrets.SKINK_KEY_PASSWORD }}
-        run: ./gradlew --no-daemon assembleRelease -PsingleAbi=armeabi-v7a
+        run: |
+          ./gradlew --no-daemon assembleRelease -PsingleAbi=armeabi-v7a
+          mkdir -p dist
+          cp app/build/outputs/apk/release/*armeabi-v7a*.apk dist/
 
       - name: Package release artifacts, licenses, source & SHA256SUMS
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/release/*.apk dist/
+          test -f dist/app-arm64-v8a-release.apk
+          test -f dist/app-armeabi-v7a-release.apk
           cp LICENSE THIRD_PARTY_LICENSES.md dist/
           git archive --format=tar.gz --prefix=skink-src/ -o dist/skink-source.tar.gz HEAD
           (cd dist && sha256sum *.apk skink-source.tar.gz > SHA256SUMS.txt)
