@@ -3,6 +3,7 @@ package org.skink.browser.downloads
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.BufferedReader
@@ -17,7 +18,10 @@ import kotlin.concurrent.thread
 
 class FtpDownloaderTest {
 
-    private fun startFakeFtpServer(payload: ByteArray): Pair<Int, () -> Unit> {
+    private fun startFakeFtpServer(
+        payload: ByteArray,
+        pasvIpOctets: String = "127,0,0,1"
+    ): Pair<Int, () -> Unit> {
         val controlServer = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
         val running = AtomicBoolean(true)
         val t = thread(isDaemon = true) {
@@ -47,7 +51,7 @@ class FtpDownloaderTest {
                                     val ds = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
                                     dataServer = ds
                                     val p = ds.localPort
-                                    reply("227 Entering Passive Mode (127,0,0,1,${p / 256},${p % 256})")
+                                    reply("227 Entering Passive Mode ($pasvIpOctets,${p / 256},${p % 256})")
                                 }
                                 upper.startsWith("REST ") -> {
                                     restOffset = line.substringAfter(" ").trim().toIntOrNull() ?: 0
@@ -107,6 +111,52 @@ class FtpDownloaderTest {
             val resumed = FtpDownloader.download(req, target)
             assertEquals(payload.size.toLong(), resumed.length())
             assertArrayEquals(payload, resumed.readBytes())
+        } finally {
+            stop()
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun ftpDownloader_rejectsControlCharactersInCredentialsAndPath() {
+        assertFalse(FtpDownloader.isSafeFtpArgument("user\r\nDELE file"))
+        assertFalse(FtpDownloader.isSafeFtpArgument("pass\nQUIT"))
+        assertFalse(FtpDownloader.isSafeFtpArgument("path\u0000name"))
+        assertTrue(FtpDownloader.isSafeFtpArgument("/pub/file name.bin"))
+        val tmpDir = Files.createTempDirectory("skink_ftp_crlf").toFile()
+        try {
+            val error = runCatching {
+                runBlocking {
+                    FtpDownloader.download(
+                        DownloadRequest(
+                            url = "ftp://127.0.0.1:2121/pub/%0D%0ADELE%20victim.bin",
+                            allowPrivateNetworkRedirects = true
+                        ),
+                        File(tmpDir, "injected.bin")
+                    )
+                }
+            }.exceptionOrNull()
+            assertTrue("Expected control character rejection", error is IllegalArgumentException)
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun ftpDownloader_usesControlAddressForDataConnectionWhenPasvIpDiffers() = runBlocking {
+        val payload = ByteArray(64 * 1024) { (it % 211).toByte() }
+        val (port, stop) = startFakeFtpServer(payload, pasvIpOctets = "10,0,0,9")
+        val tmpDir = Files.createTempDirectory("skink_ftp_pasv").toFile()
+        try {
+            val target = File(tmpDir, "pasv.bin")
+            val result = FtpDownloader.download(
+                DownloadRequest(
+                    url = "ftp://127.0.0.1:$port/pub/pasv.bin",
+                    allowPrivateNetworkRedirects = true
+                ),
+                target
+            )
+            assertArrayEquals(payload, result.readBytes())
         } finally {
             stop()
             tmpDir.deleteRecursively()

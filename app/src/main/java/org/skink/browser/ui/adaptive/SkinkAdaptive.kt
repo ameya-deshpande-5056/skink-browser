@@ -40,7 +40,15 @@ fun rememberSkinkWindowInfo(): SkinkWindowInfo {
     val config = LocalConfiguration.current
     val width = config.screenWidthDp
     val height = config.screenHeightDp
-    return remember(width, height) { skinkWindowInfoFor(width, height) }
+    val smallest = config.smallestScreenWidthDp
+    return remember(width, height, smallest) {
+        val info = skinkWindowInfoFor(width, height)
+        if (smallest < 600 && info.widthClass != SkinkWidthClass.COMPACT) {
+            info.copy(widthClass = SkinkWidthClass.COMPACT)
+        } else {
+            info
+        }
+    }
 }
 
 fun skinkWindowInfoFor(widthDp: Int, heightDp: Int): SkinkWindowInfo {

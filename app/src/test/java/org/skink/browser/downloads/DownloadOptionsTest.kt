@@ -7,7 +7,13 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.ServerSocket
 import java.net.Proxy
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
+import java.util.Collections
 
 class DownloadOptionsTest {
 
@@ -49,14 +55,70 @@ class DownloadOptionsTest {
             {"Status":0,"Answer":[
               {"name":"example.com.","type":1,"TTL":60,"data":"93.184.216.34"},
               {"name":"example.com.","type":28,"TTL":60,"data":"2606:2800:220:1:248:1893:25c8:1946"},
-              {"name":"example.com.","type":5,"TTL":60,"data":"other.example."}
+              {"name":"example.com.","type":5,"TTL":60,"data":"other.example."},
+              {"name":"example.com.","type":1,"TTL":60,"data":"localhost"},
+              {"name":"example.com.","type":1,"TTL":60,"data":"::1"},
+              {"name":"example.com.","type":28,"TTL":60,"data":"127.0.0.1"},
+              {"name":"example.com.","type":1,"TTL":60,"data":"999.999.999.999"}
             ]}
         """.trimIndent()
         val addrs = DohResolver.parseDnsJson(body)
         assertEquals(2, addrs.size)
         assertTrue(addrs.any { it.hostAddress == "93.184.216.34" })
+        assertTrue(addrs.any { it.address.size == 16 })
         assertTrue(DohResolver.parseDnsJson("not json").isEmpty())
         assertTrue(DohResolver.parseDnsJson("{}").isEmpty())
+    }
+
+    @Test
+    fun dohLookup_queriesBothAddressFamiliesWithoutSystemDnsFallback() {
+        ServerSocket(0).use { server ->
+            val requestTargets = Collections.synchronizedList(mutableListOf<String>())
+            val responder = Thread {
+                repeat(2) {
+                    server.accept().use { socket ->
+                        val reader = BufferedReader(InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII))
+                        val firstLine = reader.readLine().orEmpty()
+                        while (true) {
+                            val headerLine = reader.readLine() ?: break
+                            if (headerLine.isEmpty()) break
+                        }
+                        val target = firstLine.split(' ').getOrNull(1).orEmpty()
+                        requestTargets += target
+                        val type = URLDecoder.decode(target.substringAfter("type="), StandardCharsets.UTF_8)
+                        val body = if (type == "AAAA") {
+                            "{\"Answer\":[{\"type\":28,\"data\":\"2001:4860:4860::8888\"}]}"
+                        } else {
+                            "{\"Answer\":[{\"type\":1,\"data\":\"8.8.8.8\"}]}"
+                        }
+                        val bytes = body.toByteArray(StandardCharsets.UTF_8)
+                        socket.getOutputStream().apply {
+                            write("HTTP/1.1 200 OK\r\nContent-Type: application/dns-json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray(StandardCharsets.US_ASCII))
+                            write(bytes)
+                            flush()
+                        }
+                    }
+                }
+            }
+            responder.start()
+            val resolver = DohResolver("http://127.0.0.1:${server.localPort}/dns-query", okhttp3.OkHttpClient())
+            val result = resolver.lookup("example.test")
+            responder.join(2_000)
+            assertEquals(2, result.size)
+            assertTrue(requestTargets.any { it.endsWith("type=A") })
+            assertTrue(requestTargets.any { it.contains("type=AAAA") })
+        }
+    }
+
+    @Test
+    fun dohLookup_rejectsInvalidEndpointInsteadOfUsingSystemDns() {
+        val resolver = DohResolver("not a URL", okhttp3.OkHttpClient())
+        try {
+            resolver.lookup("example.test")
+            throw AssertionError("Expected invalid DoH endpoint to fail")
+        } catch (expected: java.net.UnknownHostException) {
+            assertEquals("Invalid DoH endpoint", expected.message)
+        }
     }
 
     @Test

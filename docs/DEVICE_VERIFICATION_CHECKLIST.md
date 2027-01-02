@@ -23,6 +23,16 @@ Status: partially run on 2027-01-01 on OPPO CPH1859 (Android 9, device id SW898S
 - [ ] Open/share/delete via content URIs work on a real provider.
 - [ ] App-private fallback downloads work when no SAF tree is set.
 
+### Downloads and reader (second audit pass)
+- [ ] Download from a server that ignores Range after a 206 probe: the saved file must be complete.
+- [ ] FTP download from a normal server still completes.
+- [ ] Download an HLS fMP4 stream with `EXT-X-MAP`: the output plays.
+- [ ] DASH stream with subtitles: sidecar files are named `<name>.<id>.vtt` and stay in the download folder.
+- [ ] Reader view on a text article page shows headings and paragraphs; a page without text shows the failure toast.
+- [ ] Remove a torrent with file deletion: only files inside the torrent folder are removed.
+- [ ] Schedule a download, force-stop Skink, wait for the scheduled time: the download starts.
+- [ ] Leave and return to Skink while a download runs: exactly one download runs and one record exists.
+
 ### Accessibility
 - [ ] TalkBack traversal covers toolbar, address bar, tabs, and lists.
 - [ ] 200% font scaling keeps controls usable.

@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -81,6 +82,7 @@ import org.skink.browser.ui.components.formatEta
 import org.skink.browser.ui.components.formatPercent
 import org.skink.browser.ui.components.formatSpeed
 import org.skink.browser.ui.components.humanReadableError
+import org.skink.browser.ui.theme.ChromeThemeTokens
 import org.skink.browser.ui.theme.SkinkPillShape
 import org.skink.browser.ui.theme.SkinkShapes
 import org.skink.browser.ui.theme.SkinkSizes
@@ -169,45 +171,56 @@ fun DownloadDetailsPane(
         if (record.status == DownloadStatus.COMPLETED) DownloadCategories.mimeTypeForName(displayName) else ""
     }
 
-    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+    val chrome = ChromeThemeTokens.colors
+    val mediaStage = remember(record.url, record.displayName, record.errorMessage, record.status) {
+        mediaStreamBadgeOf(record)
+    }
+    val expiredHost = remember(record.url, record.request.refreshTarget, record.errorMessage, record.status) {
+        expiredHostProviderOf(record)
+    }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = chrome.omnibox) {
         Column(modifier = Modifier.fillMaxSize()) {
-            DetailsTopBar(title = "Download details", showBack = showBack, onBack = onBack) {
-                Box {
-                    SkinkTouchIconButton(
-                        icon = Icons.Rounded.MoreVert,
-                        contentDescription = "Download actions",
-                        onClick = { showMenu = true }
-                    )
-                    DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
-                        DropdownMenuItem(
-                            text = { Text("Copy link") },
-                            leadingIcon = { Icon(Icons.Rounded.ContentCopy, null) },
-                            onClick = { showMenu = false; onCopyText(record.url) }
+            Column(modifier = Modifier.fillMaxWidth().background(chrome.toolbar)) {
+                DetailsTopBar(title = "Download details", showBack = showBack, onBack = onBack) {
+                    Box {
+                        SkinkTouchIconButton(
+                            icon = Icons.Rounded.MoreVert,
+                            contentDescription = "Download actions",
+                            tint = chrome.iconTint,
+                            onClick = { showMenu = true }
                         )
-                        if (record.status == DownloadStatus.FAILED) {
+                        DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
                             DropdownMenuItem(
-                                text = { Text("Refresh link") },
-                                leadingIcon = { Icon(Icons.Rounded.Refresh, null) },
-                                onClick = { showMenu = false; onOpenSourcePage() }
+                                text = { Text("Copy link") },
+                                leadingIcon = { Icon(Icons.Rounded.ContentCopy, null) },
+                                onClick = { showMenu = false; onCopyText(record.url) }
+                            )
+                            if (record.status == DownloadStatus.FAILED) {
+                                DropdownMenuItem(
+                                    text = { Text("Refresh link") },
+                                    leadingIcon = { Icon(Icons.Rounded.Refresh, null) },
+                                    onClick = { showMenu = false; onOpenSourcePage() }
+                                )
+                            }
+                            if (onRename != null && record.status == DownloadStatus.COMPLETED) {
+                                DropdownMenuItem(
+                                    text = { Text("Rename") },
+                                    leadingIcon = { Icon(Icons.Rounded.Edit, null) },
+                                    onClick = { showMenu = false; onRename() }
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Remove from list") },
+                                leadingIcon = { Icon(Icons.Rounded.Cancel, null) },
+                                onClick = { showMenu = false; onRequestRemove(false) }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Delete file") },
+                                leadingIcon = { Icon(Icons.Rounded.Delete, null) },
+                                onClick = { showMenu = false; onRequestRemove(true) }
                             )
                         }
-                        if (onRename != null && record.status == DownloadStatus.COMPLETED) {
-                            DropdownMenuItem(
-                                text = { Text("Rename") },
-                                leadingIcon = { Icon(Icons.Rounded.Edit, null) },
-                                onClick = { showMenu = false; onRename() }
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = { Text("Remove from list") },
-                            leadingIcon = { Icon(Icons.Rounded.Cancel, null) },
-                            onClick = { showMenu = false; onRequestRemove(false) }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Delete file") },
-                            leadingIcon = { Icon(Icons.Rounded.Delete, null) },
-                            onClick = { showMenu = false; onRequestRemove(true) }
-                        )
                     }
                 }
             }
@@ -224,49 +237,65 @@ fun DownloadDetailsPane(
                     Box(
                         modifier = Modifier
                             .size(SkinkSizes.iconTileLarge)
-                            .clip(SkinkShapes.medium)
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(chrome.activeTab),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             downloadCategoryIcon(record.category),
                             contentDescription = null,
                             modifier = Modifier.size(SkinkSizes.iconMd),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            tint = chrome.iconTint
                         )
                     }
                     Spacer(Modifier.width(SkinkSpacing.md))
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             text = displayName,
                             style = MaterialTheme.typography.titleMedium,
+                            color = chrome.primaryText,
                             maxLines = 3,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Spacer(Modifier.height(SkinkSpacing.xs))
-                        SkinkDownloadStatusBadge(record.status)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            ChromeStatusPill(
+                                label = downloadDisplayStatus(record.status),
+                                color = downloadStatusColor(record.status)
+                            )
+                            if (mediaStage != null) {
+                                ChromeTagChip(label = mediaStage.badgeLabel, accent = chrome.omniboxFocusRing)
+                            }
+                            if (expiredHost != null) {
+                                ChromeTagChip(label = "$expiredHost link expired", accent = MaterialTheme.colorScheme.error)
+                            }
+                        }
                     }
                 }
 
                 Column(modifier = Modifier.padding(horizontal = SkinkSpacing.lg)) {
                     if (record.status == DownloadStatus.CONNECTING && record.totalBytes <= 0) {
-                        SkinkProgressBar(progress = null)
+                        SkinkProgressBar(progress = null, color = chrome.omniboxFocusRing)
                     } else if (record.totalBytes > 0) {
-                        SkinkProgressBar(progress = fraction, color = downloadStatusColor(record.status))
+                        SegmentMapBar(
+                            segments = record.segments,
+                            fallbackProgress = fraction,
+                            fallbackColor = downloadStatusColor(record.status),
+                            heightDp = 8
+                        )
                         Spacer(Modifier.height(SkinkSpacing.xs))
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(formatPercent(fraction), style = MaterialTheme.typography.titleSmall)
+                            Text(formatPercent(fraction), style = MaterialTheme.typography.titleSmall.tabular(), color = chrome.primaryText)
                             Text(
                                 "${formatBytes(record.completedBytes)} of ${formatBytes(record.totalBytes)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = SkinkThemeTokens.semantic.mutedText
+                                style = MaterialTheme.typography.bodySmall.tabular(),
+                                color = chrome.secondaryText
                             )
                         }
                     } else {
                         Text(
                             if (record.completedBytes > 0) "${formatBytes(record.completedBytes)} downloaded" else "Waiting for file size",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = SkinkThemeTokens.semantic.mutedText
+                            style = MaterialTheme.typography.bodySmall.tabular(),
+                            color = chrome.secondaryText
                         )
                     }
                 }
@@ -746,8 +775,10 @@ fun TorrentDetailsPane(
     onSetSpeedLimits: ((Long, Long) -> Unit)? = null,
     onSetFilePriority: ((Int, TorrentFilePriority) -> Unit)? = null,
     onCopyText: (String) -> Unit = {},
-    onMoveStorage: () -> Unit = {}
+    onMoveStorage: () -> Unit = {},
+    stopSeedingAtRatio: Float = 1.0f
 ) {
+    val chrome = ChromeThemeTokens.colors
     val fraction = if (torrent.totalBytes > 0) {
         (torrent.downloadedBytes.toFloat() / torrent.totalBytes.toFloat()).coerceIn(0f, 1f)
     } else 0f
@@ -763,14 +794,17 @@ fun TorrentDetailsPane(
     }
     val missingPieces = (torrent.piecesTotal - torrent.piecesHave).coerceAtLeast(0)
 
-    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+    Surface(modifier = Modifier.fillMaxSize(), color = chrome.omnibox) {
         Column(modifier = Modifier.fillMaxSize()) {
-            DetailsTopBar(title = "Torrent details", showBack = showBack, onBack = onBack) {
-                SkinkTouchIconButton(
-                    icon = Icons.Rounded.Delete,
-                    contentDescription = "Remove torrent",
-                    onClick = onRequestRemove
-                )
+            Column(modifier = Modifier.fillMaxWidth().background(chrome.toolbar)) {
+                DetailsTopBar(title = "Torrent details", showBack = showBack, onBack = onBack) {
+                    SkinkTouchIconButton(
+                        icon = Icons.Rounded.Delete,
+                        contentDescription = "Remove torrent",
+                        tint = chrome.iconTint,
+                        onClick = onRequestRemove
+                    )
+                }
             }
             Column(
                 modifier = Modifier
@@ -836,8 +870,13 @@ fun TorrentDetailsPane(
                             color = SkinkThemeTokens.semantic.mutedText
                         )
                         Spacer(Modifier.height(SkinkSpacing.xs))
-                        SkinkProgressBar(progress = null)
+                        SkinkProgressBar(progress = null, color = chrome.omniboxFocusRing)
                     }
+                    Spacer(Modifier.height(8.dp))
+                    TorrentRatioBar(
+                        ratio = torrent.ratio,
+                        targetRatio = stopSeedingAtRatio
+                    )
                 }
                 FlowRow(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.md),
@@ -996,51 +1035,69 @@ fun TorrentDetailsPane(
                     )
                 } else {
                     torrent.files.forEach { file ->
-                        var priorityMenu by remember(file.index) { mutableStateOf(false) }
                         val fileFraction = if (file.sizeBytes > 0) {
                             (file.downloadedBytes.toFloat() / file.sizeBytes.toFloat()).coerceIn(0f, 1f)
                         } else 0f
-                        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.xs)) {
-                            Row(verticalAlignment = Alignment.Top) {
-                                Icon(
-                                    Icons.Rounded.Description,
-                                    contentDescription = null,
-                                    tint = SkinkThemeTokens.semantic.mutedText,
-                                    modifier = Modifier.size(SkinkSizes.iconSm)
-                                )
-                                Spacer(Modifier.width(SkinkSpacing.sm))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(file.path, style = MaterialTheme.typography.bodyMedium)
-                                    Text(
-                                        "${formatBytes(file.downloadedBytes)} of ${formatBytes(file.sizeBytes)} · ${formatPercent(fileFraction)}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = SkinkThemeTokens.semantic.mutedText
+                        val isIncluded = file.priority != TorrentFilePriority.IGNORE
+                        Surface(
+                            color = chrome.activeTab,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = SkinkSpacing.lg, vertical = 4.dp)
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(10.dp)) {
+                                Row(verticalAlignment = Alignment.Top) {
+                                    Checkbox(
+                                        checked = isIncluded,
+                                        enabled = onSetFilePriority != null,
+                                        onCheckedChange = { checked ->
+                                            onSetFilePriority?.invoke(
+                                                file.index,
+                                                if (checked) TorrentFilePriority.NORMAL else TorrentFilePriority.IGNORE
+                                            )
+                                        },
+                                        modifier = Modifier.size(32.dp)
                                     )
+                                    Spacer(Modifier.width(6.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            file.path,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = chrome.primaryText
+                                        )
+                                        Text(
+                                            "${formatBytes(file.downloadedBytes)} of ${formatBytes(file.sizeBytes)} · ${formatPercent(fileFraction)}",
+                                            style = MaterialTheme.typography.bodySmall.tabular(),
+                                            color = chrome.secondaryText
+                                        )
+                                    }
                                 }
                                 if (onSetFilePriority != null) {
-                                    Box {
-                                        TextButton(
-                                            onClick = { priorityMenu = true },
-                                            modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
-                                        ) { Text(file.priority.label) }
-                                        DropdownMenu(expanded = priorityMenu, onDismissRequest = { priorityMenu = false }) {
-                                            TorrentFilePriority.entries.forEach { option ->
-                                                DropdownMenuItem(
-                                                    text = { Text(option.label) },
-                                                    onClick = {
-                                                        priorityMenu = false
-                                                        onSetFilePriority(file.index, option)
-                                                    }
-                                                )
-                                            }
+                                    Row(
+                                        modifier = Modifier.padding(start = 38.dp, top = 4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        listOf(
+                                            TorrentFilePriority.IGNORE,
+                                            TorrentFilePriority.NORMAL,
+                                            TorrentFilePriority.HIGH
+                                        ).forEach { option ->
+                                            FilterChip(
+                                                selected = file.priority == option,
+                                                onClick = { onSetFilePriority(file.index, option) },
+                                                label = { Text(option.label, style = MaterialTheme.typography.labelSmall) },
+                                                modifier = Modifier.sizeIn(minHeight = 32.dp)
+                                            )
                                         }
                                     }
                                 } else {
-                                    SkinkStatusBadge(label = file.priority.label, icon = Icons.Rounded.Description, color = SkinkThemeTokens.semantic.mutedText)
+                                    Spacer(Modifier.height(4.dp))
+                                    ChromeTagChip(label = file.priority.label)
                                 }
+                                Spacer(Modifier.height(6.dp))
+                                SkinkProgressBar(progress = fileFraction, color = downloadStatusColor(torrent.status))
                             }
-                            Spacer(Modifier.height(SkinkSpacing.xxs))
-                            SkinkProgressBar(progress = fileFraction, color = downloadStatusColor(torrent.status))
                         }
                     }
                 }

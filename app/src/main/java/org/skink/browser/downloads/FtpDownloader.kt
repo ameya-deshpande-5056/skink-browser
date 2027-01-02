@@ -47,6 +47,11 @@ object FtpDownloader {
             userInfoParts?.getOrNull(1)?.let { URLDecoder.decode(it, "UTF-8") } ?: "anonymous@"
         }
 
+        // FTP commands are line based. A CR, LF or NUL in the decoded values would inject extra commands.
+        require(isSafeFtpArgument(user)) { "FTP user contains an invalid character" }
+        require(isSafeFtpArgument(pass)) { "FTP password contains an invalid character" }
+        require(isSafeFtpArgument(path)) { "FTP path contains an invalid character" }
+
         val addrs = InetAddress.getAllByName(host).toList()
         val connectAddr = if (request.allowPrivateNetworkRedirects) {
             addrs.firstOrNull()
@@ -151,7 +156,9 @@ object FtpDownloader {
             if (!allowPrivate && NetworkSecurity.isPrivateOrLoopbackAddress(addr)) {
                 error("Blocked private/loopback PASV address: $ip")
             }
-            return addr to port
+            // Data connections use the control connection address (as curl does by default).
+            // A server-supplied PASV address must not open a connection to a third-party host.
+            return controlAddr to port
         }
         val epsv = sendCommand(writer, reader, "EPSV")
         if (epsv.first == 229) {
@@ -195,4 +202,8 @@ object FtpDownloader {
             error("$step failed: ${resp.first} ${resp.second}")
         }
     }
+
+    /** Rejects control characters that would split an FTP command line. */
+    internal fun isSafeFtpArgument(value: String): Boolean =
+        value.none { it == '\r' || it == '\n' || it == '\u0000' }
 }

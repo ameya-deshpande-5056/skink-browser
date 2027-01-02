@@ -103,6 +103,7 @@ data class BrowserSettings(
     val httpsOnly: HttpsOnlyOption = HttpsOnlyOption.PRIVATE_ONLY,
     val dohOption: DohOption = DohOption.OFF,
     val dohCustomUrl: String = "",
+    val proxyUrl: String = "",
     val gpcEnabled: Boolean = true,
     val blockAutoplay: Boolean = true,
     val clearDataOnExit: Boolean = false,
@@ -131,6 +132,15 @@ data class BrowserSettings(
         StartShortcut("Mozilla Add-ons", "https://addons.mozilla.org")
     )
 )
+
+/** The DoH endpoint used by the download engine and other OkHttp fetches for this setting. */
+fun BrowserSettings.downloadDohUrl(): String = when (dohOption) {
+    DohOption.OFF -> ""
+    DohOption.CLOUDFLARE -> "https://mozilla.cloudflare-dns.com/dns-query"
+    DohOption.QUAD9 -> "https://dns.quad9.net/dns-query"
+    DohOption.GOOGLE -> "https://dns.google/dns-query"
+    DohOption.CUSTOM -> dohCustomUrl.takeIf { it.startsWith("https://") }.orEmpty()
+}
 
 /**
  * Minimal, dependency-free JSON file store with atomic temp-file replacement.

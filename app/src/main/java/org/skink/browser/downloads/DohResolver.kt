@@ -19,32 +19,37 @@ class DohResolver(
     private val dohUrl: String,
     private val bootstrap: OkHttpClient
 ) : Dns {
-    private val json = Json { ignoreUnknownKeys = true }
-
     override fun lookup(hostname: String): List<InetAddress> {
         if (hostname.isEmpty()) throw UnknownHostException("Empty hostname")
-        val base = dohUrl.toHttpUrlOrNull() ?: return Dns.SYSTEM.lookup(hostname)
-        val url = base.newBuilder()
-            .addQueryParameter("name", hostname)
-            .addQueryParameter("type", "A")
-            .build()
-        val req = Request.Builder()
-            .url(url)
-            .header("Accept", "application/dns-json")
-            .build()
-        val body = runCatching {
-            bootstrap.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                resp.body.string()
-            }
-        }.getOrNull() ?: throw UnknownHostException("DoH lookup failed for $hostname")
-        val addresses = parseDnsJson(body)
-        if (addresses.isEmpty()) throw UnknownHostException("DoH returned no addresses for $hostname")
+        val base = dohUrl.toHttpUrlOrNull()
+            ?: throw UnknownHostException("Invalid DoH endpoint")
+        val addresses = listOf("A", "AAAA").flatMap { type ->
+            val url = base.newBuilder()
+                .addQueryParameter("name", hostname)
+                .addQueryParameter("type", type)
+                .build()
+            val req = Request.Builder()
+                .url(url)
+                .header("Accept", "application/dns-json")
+                .build()
+            runCatching {
+                bootstrap.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) emptyList()
+                    else parseDnsJson(resp.body.string())
+                }
+            }.getOrDefault(emptyList())
+        }.distinctBy { it.hostAddress }
+        if (addresses.isEmpty()) {
+            throw UnknownHostException("DoH lookup failed for $hostname")
+        }
         return addresses
     }
 
     companion object {
-        fun create(dohUrl: String, bootstrap: OkHttpClient = OkHttpClient()): Dns = DohResolver(dohUrl, bootstrap)
+        /** Shared bootstrap client so repeated DoH resolvers do not create a client each time. */
+        private val sharedBootstrap: OkHttpClient by lazy { OkHttpClient() }
+
+        fun create(dohUrl: String, bootstrap: OkHttpClient = sharedBootstrap): Dns = DohResolver(dohUrl, bootstrap)
 
         fun parseDnsJson(body: String): List<InetAddress> {
             return runCatching {
@@ -55,11 +60,27 @@ class DohResolver(
                     val type = obj["type"]?.jsonPrimitive?.content?.toIntOrNull()
                     if (type == 1 || type == 28) {
                         obj["data"]?.jsonPrimitive?.content?.let { raw ->
-                            runCatching { InetAddress.getByName(raw) }.getOrNull()
+                            parseAddressLiteral(raw, type)
                         }
                     } else null
                 }
             }.getOrDefault(emptyList())
+        }
+
+        /** Parse only numeric DNS answer literals; getByName(hostname) would perform another DNS lookup. */
+        private fun parseAddressLiteral(raw: String, type: Int): InetAddress? {
+            return when (type) {
+                1 -> {
+                    val octets = raw.split('.')
+                    if (octets.size != 4) return null
+                    val bytes = octets.map { it.toIntOrNull()?.takeIf { value -> value in 0..255 } ?: return null }
+                    InetAddress.getByAddress(bytes.map { it.toByte() }.toByteArray())
+                }
+                28 -> if (raw.contains(':') && raw.matches(Regex("[0-9a-fA-F:.]+"))) {
+                    runCatching { InetAddress.getByName(raw).takeIf { it.address.size == 16 } }.getOrNull()
+                } else null
+                else -> null
+            }
         }
     }
 }

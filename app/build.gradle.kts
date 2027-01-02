@@ -76,7 +76,7 @@ android {
     val singleAbi = providers.gradleProperty("singleAbi").orNull
     splits {
         abi {
-            isEnable = gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }
+            isEnable = true
             reset()
             if (singleAbi != null) {
                 include(singleAbi)

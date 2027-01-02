@@ -79,26 +79,50 @@ class DownloadScheduler(
 
     fun isQueueEnabled(queueName: String): Boolean = queueEnabled[queueName] ?: true
 
+    @Synchronized
     fun updateNetworkMetered(metered: Boolean) {
         isNetworkMetered = metered
         if (metered && meteredPolicy == MeteredNetworkPolicy.PAUSE_ACTIVE) {
-            engine.records.value.filter { it.status.isActive }.forEach { engine.pause(it.id) }
+            pauseActiveForMetered()
         } else if (!metered) {
+            resumePausedByMetered()
             dispatchDue()
         }
         persist()
     }
 
+    @Synchronized
     fun setMeteredPolicy(policy: MeteredNetworkPolicy) {
         meteredPolicyState = policy
         if (policy == MeteredNetworkPolicy.PAUSE_ACTIVE && isNetworkMetered) {
-            engine.records.value.filter { it.status.isActive }.forEach { engine.pause(it.id) }
+            pauseActiveForMetered()
+        } else if (policy != MeteredNetworkPolicy.PAUSE_ACTIVE) {
+            resumePausedByMetered()
         }
         if (!isNetworkMetered || policy == MeteredNetworkPolicy.ALLOW) {
             dispatchDue()
         }
         persist()
     }
+
+    private fun pauseActiveForMetered() {
+        engine.records.value.filter { it.status.isActive }.forEach { record ->
+            engine.pause(record.id, byPolicy = true)
+        }
+    }
+
+    private fun resumePausedByMetered() {
+        val ids = engine.records.value
+            .filter { it.status == DownloadStatus.PAUSED && it.pausedByMetered }
+            .map { it.id }
+        ids.forEach { engine.resumeIfPausedByMetered(it) }
+    }
+
+    internal fun meteredPausedDownloadIds(): Set<String> =
+        engine.records.value
+            .filter { it.status == DownloadStatus.PAUSED && it.pausedByMetered }
+            .map { it.id }
+            .toSet()
 
     fun pendingCount(): Int = synchronized(this) { pending.size }
 

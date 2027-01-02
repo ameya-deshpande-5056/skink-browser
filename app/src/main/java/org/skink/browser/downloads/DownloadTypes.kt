@@ -1,6 +1,7 @@
 package org.skink.browser.downloads
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import java.net.URLDecoder
 import java.util.Locale
 
@@ -167,6 +168,8 @@ data class DownloadRecord(
     val totalBytes: Long = -1,
     val completedBytes: Long = 0,
     val status: DownloadStatus = DownloadStatus.QUEUED,
+    /** True only when the metered-network policy paused this record. Not saved to disk. */
+    @Transient val pausedByMetered: Boolean = false,
     val speedBytesPerSec: Double = 0.0,
     val createdAtMs: Long = System.currentTimeMillis(),
     val updatedAtMs: Long = System.currentTimeMillis(),

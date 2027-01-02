@@ -9,8 +9,8 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
+import android.provider.OpenableColumns
 import android.os.Bundle
-import android.os.Environment
 import android.speech.RecognizerIntent
 import android.util.Rational
 import android.view.WindowManager
@@ -33,13 +33,13 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import org.skink.browser.browser.TabManager
 import org.skink.browser.data.BrowserStorage
+import org.skink.browser.data.downloadDohUrl
 import org.skink.browser.downloads.DownloadEngine
 import org.skink.browser.downloads.DownloadFolderAccess
 import org.skink.browser.downloads.DownloadFolderPromptReason
 import org.skink.browser.downloads.DownloadRequest
 import org.skink.browser.downloads.DownloadScheduler
 import org.skink.browser.downloads.DownloadService
-import org.skink.browser.downloads.DownloadStore
 import org.skink.browser.extensions.ExtensionManager
 import org.skink.browser.features.KeystoreVault
 import org.skink.browser.features.ReadAloudController
@@ -55,6 +55,13 @@ import org.skink.browser.update.AppUpdater
 import java.io.File
 
 private const val TRIM_MEMORY_LOW_LEVEL = 40
+private const val MAX_TORRENT_BYTES = 16 * 1024 * 1024
+
+private data class PendingTorrentSelection(
+    val name: String,
+    val bytes: ByteArray,
+    val files: List<org.skink.browser.torrent.TorrentFileEntry>
+)
 
 class MainActivity : FragmentActivity() {
 
@@ -161,22 +168,15 @@ class MainActivity : FragmentActivity() {
         readAloud = ReadAloudController(applicationContext)
         appUpdater = AppUpdater(applicationContext)
 
-        val dlDir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: File(filesDir, "Downloads")
-        val appScope = app.applicationScope
-        val downloadStore = DownloadStore(applicationContext)
-        downloadEngine = DownloadEngine(
-            defaultDownloadDir = dlDir,
-            scope = appScope,
-            appContext = applicationContext,
-            onNotifyLowMemoryBufferShrink = { msg ->
-                runOnUiThread { Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show() }
-            },
-            store = downloadStore
-        )
-        downloadScheduler = DownloadScheduler(downloadEngine, downloadStore, applicationContext)
-        torrentEngine = TorrentEngine(dlDir, appScope)
+        // The engines are process singletons: a recreated activity must not start a
+        // second engine that re-enqueues the same download records.
+        downloadEngine = app.downloadEngine
+        downloadScheduler = app.downloadScheduler
+        torrentEngine = app.torrentEngine
         val startupSettings = storage.loadSettings()
         downloadEngine.setDownloadTreeUri(startupSettings.downloadTreeUri)
+        downloadEngine.defaultDohUrl = startupSettings.downloadDohUrl()
+        downloadEngine.defaultProxyUrl = startupSettings.proxyUrl
         torrentEngine.updatePolicy(
             TorrentPolicySettings(
                 askBeforeAdding = startupSettings.askBeforeAddingTorrent,
@@ -274,7 +274,11 @@ class MainActivity : FragmentActivity() {
                     permLauncher.launch(missing.toTypedArray())
                 }
             },
-            onRuntimeSettingsChanged = { settings -> app.applyRuntimeSettings(settings) },
+            onRuntimeSettingsChanged = { settings ->
+                app.applyRuntimeSettings(settings)
+                downloadEngine.defaultDohUrl = settings.downloadDohUrl()
+                downloadEngine.defaultProxyUrl = settings.proxyUrl
+            },
             onSessionCreated = { session ->
                 extMgr?.bindSessionDelegates(session)
             },
@@ -318,7 +322,7 @@ class MainActivity : FragmentActivity() {
             val inPrivateTab = activeTab?.isPrivate == true
             val dlRecords = if (inPrivateTab) privateDlRecords else publicDlRecords
             val torrents = allTorrents.filter { it.isPrivateTab == inPrivateTab }
-            var pendingTorrent by remember { mutableStateOf<Pair<File, List<org.skink.browser.torrent.TorrentFileEntry>>?>(null)}
+            var pendingTorrent by remember { mutableStateOf<PendingTorrentSelection?>(null)}
             val downloadLocation = remember(
                 uiState.settings.downloadTreeUri,
                 uiState.settings.downloadFolderLabel,
@@ -385,15 +389,14 @@ class MainActivity : FragmentActivity() {
                         onPickTorrentFile = {
                             pendingTorrentCallback = { uri ->
                                 if (uri != null) {
-                                    val tmp = File(cacheDir, "picked_${System.currentTimeMillis()}.torrent")
                                     runCatching {
-                                        contentResolver.openInputStream(uri)?.use { inp -> tmp.outputStream().use { inp.copyTo(it) } }
-                                        val entries = torrentEngine.listTorrentFiles(tmp).getOrThrow()
-                                        pendingTorrent = tmp to entries
+                                        val bytes = readTorrentBytes(uri)
+                                        val entries = torrentEngine.listTorrentFiles(bytes).getOrThrow()
+                                        pendingTorrent = PendingTorrentSelection(torrentDisplayName(uri), bytes, entries)
                                     }.onFailure {
-                                        tmp.delete()
+                                        pendingTorrent = null
                                         tabManager.showToast("Could not read torrent file")
-                                    }.getOrNull()
+                                    }
                                 }
                             }
                             torrentPickerLauncher.launch(arrayOf("application/x-bittorrent", "*/*"))
@@ -416,22 +419,18 @@ class MainActivity : FragmentActivity() {
                         onChangeDownloadFolder = { chooseDownloadFolderFromSettings() },
                         onUseAppDownloadFolder = { applyAppDownloadFolder() }
                     )
-                    pendingTorrent?.let { (file, files) ->
+                    pendingTorrent?.let { selection ->
                         TorrentFileSelectionDialog(
-                            fileName = file.name,
-                            files = files,
-                            onDismiss = {
-                                pendingTorrent = null
-                                file.delete()
-                            },
+                            fileName = selection.name,
+                            files = selection.files,
+                            onDismiss = { pendingTorrent = null },
                             onConfirm = { selectedIndices ->
                                 torrentEngine.addTorrentFile(
-                                    file,
+                                    selection.bytes,
                                     isPrivateTab = activeTab?.isPrivate == true,
                                     selectedIndices = selectedIndices
                                 )
                                 pendingTorrent = null
-                                file.delete()
                             }
                         )
                     }
@@ -493,6 +492,26 @@ class MainActivity : FragmentActivity() {
     override fun onStop() {
         super.onStop()
         tabManager.persistSession()
+    }
+
+    private fun readTorrentBytes(uri: Uri): ByteArray {
+        val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: error("Cannot open torrent file")
+        if (bytes.isEmpty() || bytes.size > MAX_TORRENT_BYTES) error("Torrent file is empty or too large")
+        return bytes
+    }
+
+    private fun torrentDisplayName(uri: Uri): String {
+        var name = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "torrent.torrent"
+        runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (index >= 0) cursor.getString(index)?.takeIf { it.isNotBlank() }?.let { name = it }
+                }
+            }
+        }
+        return name
     }
 
     private fun scheduleWithDownloadFolder(action: () -> Unit) {

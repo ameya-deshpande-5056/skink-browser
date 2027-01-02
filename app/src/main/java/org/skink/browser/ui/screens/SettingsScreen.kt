@@ -6,34 +6,52 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.Https
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.NoPhotography
+import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Policy
+import androidx.compose.material.icons.rounded.PrivacyTip
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -53,6 +71,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.heading
@@ -77,6 +96,8 @@ import org.skink.browser.ui.components.SkinkSectionHeader
 import org.skink.browser.ui.components.SkinkSettingSwitchRow
 import androidx.compose.material3.Surface
 import org.skink.browser.ui.components.SkinkTouchIconButton
+import org.skink.browser.ui.theme.ChromeThemeTokens
+import org.skink.browser.ui.theme.isTabletLayout
 import org.skink.browser.ui.theme.SkinkShapes
 import org.skink.browser.ui.theme.SkinkSizes
 import org.skink.browser.ui.theme.SkinkSpacing
@@ -117,12 +138,9 @@ fun SettingsScreen(
     onOpenExtensions: (() -> Unit)? = null,
     onOpenPasswordsAndData: (() -> Unit)? = null
 ) {
-    val windowInfo = rememberSkinkWindowInfo()
-    val twoPane = windowInfo.widthClass != SkinkWidthClass.COMPACT
-    var selected by remember { mutableStateOf<SettingsCategory?>(if (twoPane) SettingsCategory.GENERAL else null) }
-    LaunchedEffect(twoPane) {
-        if (twoPane && selected == null) selected = SettingsCategory.GENERAL
-    }
+    val chrome = ChromeThemeTokens.colors
+    var searchQuery by remember { mutableStateOf("") }
+    var selected by remember { mutableStateOf<SettingsCategory?>(null) }
     val context = LocalContext.current
 
     var showAddRule by remember { mutableStateOf(false) }
@@ -138,171 +156,196 @@ fun SettingsScreen(
     var engineTemplate by remember { mutableStateOf("") }
     var showClearConfirm by remember { mutableStateOf(false) }
 
-    val categoryContent: @Composable (SettingsCategory, Boolean) -> Unit = { category, paneShowBack ->
-        SettingsCategoryContent(
-            category = category,
-            settings = settings,
-            showBack = paneShowBack,
-            onBack = { if (twoPane) onBack() else selected = null },
-            onUpdateSettings = onUpdateSettings,
-            onClearBrowsingData = { showClearConfirm = true },
-            onCheckUpdates = onCheckUpdates,
-            domainRules = domainRules,
-            onOpenAddRule = {
-                ruleDomain = ""; ruleSegments = ""; ruleSpeedKib = ""; ruleSubdomains = true
-                showAddRule = true
-            },
-            onRemoveDomainRule = onRemoveDomainRule,
-            onOpenAddShortcut = {
-                shortcutTitle = ""; shortcutUrl = ""
-                showAddShortcut = true
-            },
-            onOpenAddEngine = {
-                engineName = ""; engineTemplate = ""
-                showAddEngine = true
-            },
-            downloadDirectory = downloadDirectory,
-            downloadLocation = downloadLocation,
-            onChangeDownloadFolder = onChangeDownloadFolder,
-            onUseAppDownloadFolder = onUseAppDownloadFolder,
-            onOpenDownloads = onOpenDownloads,
-            onOpenExtensions = onOpenExtensions,
-            onOpenPasswordsAndData = onOpenPasswordsAndData,
-            onOpenSearch = { selected = SettingsCategory.SEARCH },
-            onOpenAppearance = { selected = SettingsCategory.APPEARANCE },
-            onOpenPrivacy = { selected = SettingsCategory.PRIVACY }
-        )
+    val filteredCategories = remember(searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) SettingsCategory.entries
+        else SettingsCategory.entries.filter {
+            it.title.contains(q, ignoreCase = true) ||
+                it.subtitle.contains(q, ignoreCase = true) ||
+                categoryKeywords(it).contains(q, ignoreCase = true)
+        }
     }
 
-    if (twoPane) {
-        Row(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-            Column(
-                modifier = Modifier
-                    .width(if (windowInfo.isExpandedWidth) SkinkSizes.settingsNavWidth else SkinkSizes.settingsNavWidthMedium)
-                    .fillMaxHeight()
-                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(SkinkSpacing.toolbarHeight)
-                        .padding(horizontal = SkinkSpacing.xs),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    SkinkTouchIconButton(
-                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Back",
-                        onClick = onBack
-                    )
-                    Text(
-                        "Settings",
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.padding(horizontal = SkinkSpacing.sm).semantics { heading() }
-                    )
-                }
-                HorizontalDivider(color = SkinkThemeTokens.semantic.divider)
-                LazyColumn(modifier = Modifier.fillMaxSize()) {
-                    items(SettingsCategory.entries, key = { it.name }) { category ->
-                        val isSelected = category == selected
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { selected = category }
-                                .background(
-                                    if (isSelected) MaterialTheme.colorScheme.surfaceContainerHighest
-                                    else MaterialTheme.colorScheme.surfaceContainerLow
-                                )
-                                .padding(horizontal = SkinkSpacing.md, vertical = SkinkSpacing.md),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                category.icon,
-                                contentDescription = null,
-                                tint = if (isSelected) MaterialTheme.colorScheme.primary else SkinkThemeTokens.semantic.mutedText,
-                                modifier = Modifier.size(SkinkSizes.iconSm)
-                            )
-                            Spacer(Modifier.width(SkinkSpacing.md))
-                            Text(
-                                category.title,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
-            Box(
-                modifier = Modifier
-                    .width(SkinkSpacing.dividerThickness)
-                    .fillMaxHeight()
-                    .background(SkinkThemeTokens.semantic.divider)
-            )
-            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                categoryContent(selected ?: SettingsCategory.GENERAL, false)
-            }
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(chrome.omnibox)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
+    ) {
+        val twoPane = isTabletLayout(maxWidth)
+        val isExpandedPane = maxWidth >= 840.dp
+        val activeCategory = if (twoPane) {
+            selected?.takeIf { it in filteredCategories } ?: filteredCategories.firstOrNull() ?: SettingsCategory.GENERAL
+        } else {
+            selected
         }
-    } else {
-        val category = selected
-        if (category == null) {
-            SkinkFullScreenScaffold(title = "Settings", onBack = onBack, showBack = true) { padding ->
-                LazyColumn(modifier = Modifier.fillMaxSize().padding(padding)) {
-                    items(SettingsCategory.entries, key = { it.name }) { cat ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { selected = cat }
-                                .padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.md),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
+
+        val categoryContent: @Composable (SettingsCategory, Boolean) -> Unit = { category, paneShowBack ->
+            SettingsCategoryContent(
+                category = category,
+                settings = settings,
+                showBack = paneShowBack,
+                onBack = { if (twoPane) onBack() else selected = null },
+                searchQuery = searchQuery,
+                onSearchQueryChange = { searchQuery = it },
+                onUpdateSettings = onUpdateSettings,
+                onClearBrowsingData = { showClearConfirm = true },
+                onCheckUpdates = onCheckUpdates,
+                domainRules = domainRules,
+                onOpenAddRule = {
+                    ruleDomain = ""; ruleSegments = ""; ruleSpeedKib = ""; ruleSubdomains = true
+                    showAddRule = true
+                },
+                onRemoveDomainRule = onRemoveDomainRule,
+                onOpenAddShortcut = {
+                    shortcutTitle = ""; shortcutUrl = ""
+                    showAddShortcut = true
+                },
+                onOpenAddEngine = {
+                    engineName = ""; engineTemplate = ""
+                    showAddEngine = true
+                },
+                downloadDirectory = downloadDirectory,
+                downloadLocation = downloadLocation,
+                onChangeDownloadFolder = onChangeDownloadFolder,
+                onUseAppDownloadFolder = onUseAppDownloadFolder,
+                onOpenDownloads = onOpenDownloads,
+                onOpenExtensions = onOpenExtensions,
+                onOpenPasswordsAndData = onOpenPasswordsAndData,
+                onOpenSearch = { selected = SettingsCategory.SEARCH },
+                onOpenAppearance = { selected = SettingsCategory.APPEARANCE },
+                onOpenPrivacy = { selected = SettingsCategory.PRIVACY }
+            )
+        }
+
+        if (twoPane) {
+            Row(modifier = Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier
+                        .width(if (isExpandedPane) SkinkSizes.settingsNavWidth else SkinkSizes.settingsNavWidthMedium)
+                        .fillMaxHeight()
+                        .background(chrome.toolbar)
+                ) {
+                    SettingsHeaderWithSearch(
+                        title = "Settings",
+                        searchQuery = searchQuery,
+                        onSearchQueryChange = { searchQuery = it },
+                        showBack = true,
+                        onBack = onBack,
+                        showSearch = true
+                    )
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        items(filteredCategories, key = { it.name }) { category ->
+                            val isSelected = category == activeCategory
+                            Row(
                                 modifier = Modifier
-                                    .size(SkinkSizes.iconTile)
-                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.shapes.medium),
-                                contentAlignment = Alignment.Center
+                                    .fillMaxWidth()
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (isSelected) chrome.omniboxFocusRing.copy(alpha = 0.14f)
+                                        else androidx.compose.ui.graphics.Color.Transparent
+                                    )
+                                    .clickable { selected = category }
+                                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(cat.icon, contentDescription = null, modifier = Modifier.size(SkinkSizes.iconSm), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Spacer(Modifier.width(SkinkSpacing.md))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(cat.title, style = MaterialTheme.typography.titleSmall)
+                                Icon(
+                                    category.icon,
+                                    contentDescription = null,
+                                    tint = if (isSelected) chrome.omniboxFocusRing else chrome.iconTint,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(Modifier.width(12.dp))
                                 Text(
-                                    cat.subtitle,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = SkinkThemeTokens.semantic.mutedText,
+                                    category.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (isSelected) chrome.omniboxFocusRing else chrome.primaryText,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Icon(
-                                Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = SkinkThemeTokens.semantic.mutedText,
-                                modifier = Modifier.size(SkinkSizes.iconMd)
-                            )
                         }
-                        HorizontalDivider(color = SkinkThemeTokens.semantic.divider)
                     }
-                    item(key = "footer") {
-                        Text(
-                            "Skink ${BuildConfig.VERSION_NAME}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SkinkThemeTokens.semantic.mutedText,
-                            modifier = Modifier.padding(SkinkSpacing.xl)
-                        )
-                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .fillMaxHeight()
+                        .background(chrome.tabDivider.copy(alpha = 0.55f))
+                )
+                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    categoryContent(activeCategory ?: SettingsCategory.GENERAL, false)
                 }
             }
         } else {
-            categoryContent(category, true)
+            val category = activeCategory
+            if (category == null) {
+                Column(modifier = Modifier.fillMaxSize().background(chrome.omnibox)) {
+                    SettingsHeaderWithSearch(
+                        title = "Settings",
+                        searchQuery = searchQuery,
+                        onSearchQueryChange = { searchQuery = it },
+                        showBack = true,
+                        onBack = onBack,
+                        showSearch = true
+                    )
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        item(key = "categories-card") {
+                            SettingsGroupCard {
+                                if (filteredCategories.isEmpty()) {
+                                    Text(
+                                        "No settings match \"$searchQuery\".",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = chrome.secondaryText,
+                                        modifier = Modifier.padding(16.dp)
+                                    )
+                                } else {
+                                    filteredCategories.forEachIndexed { index, cat ->
+                                        SettingsActionRow(
+                                            title = cat.title,
+                                            subtitle = cat.subtitle,
+                                            icon = cat.icon,
+                                            onClick = { selected = cat }
+                                        )
+                                        if (index < filteredCategories.lastIndex) {
+                                            SettingsRowDivider()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        item(key = "footer") {
+                            Text(
+                                "Skink ${BuildConfig.VERSION_NAME}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = chrome.secondaryText,
+                                modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            } else {
+                categoryContent(category, true)
+            }
         }
     }
 
     if (showAddRule) {
         AlertDialog(
             onDismissRequest = { showAddRule = false },
-            title = { Text("Add download rule") },
+            shape = RoundedCornerShape(24.dp),
+            containerColor = chrome.activeTab,
+            title = { Text("Add download rule", color = chrome.primaryText) },
             text = {
                 Column {
                     OutlinedTextField(
@@ -360,7 +403,9 @@ fun SettingsScreen(
     if (showAddShortcut) {
         AlertDialog(
             onDismissRequest = { showAddShortcut = false },
-            title = { Text("Add start page shortcut") },
+            shape = RoundedCornerShape(24.dp),
+            containerColor = chrome.activeTab,
+            title = { Text("Add start page shortcut", color = chrome.primaryText) },
             text = {
                 Column {
                     OutlinedTextField(
@@ -402,7 +447,9 @@ fun SettingsScreen(
         val valid = engineName.isNotBlank() && engineTemplate.contains("%s")
         AlertDialog(
             onDismissRequest = { showAddEngine = false },
-            title = { Text("Add search engine") },
+            shape = RoundedCornerShape(24.dp),
+            containerColor = chrome.activeTab,
+            title = { Text("Add search engine", color = chrome.primaryText) },
             text = {
                 Column {
                     OutlinedTextField(
@@ -444,8 +491,10 @@ fun SettingsScreen(
     if (showClearConfirm) {
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
-            title = { Text("Clear all browsing data?") },
-            text = { Text("This permanently deletes your browsing history, cookies, and cached site data. Bookmarks, downloads, and settings are not removed.") },
+            shape = RoundedCornerShape(24.dp),
+            containerColor = chrome.activeTab,
+            title = { Text("Clear all browsing data?", color = chrome.primaryText) },
+            text = { Text("This permanently deletes your browsing history, cookies, and cached site data. Bookmarks, downloads, and settings are not removed.", color = chrome.secondaryText) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -453,7 +502,7 @@ fun SettingsScreen(
                         onClearBrowsingData()
                     },
                     modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
-                ) { Text("Clear data") }
+                ) { Text("Clear data", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
                 TextButton(onClick = { showClearConfirm = false }, modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)) { Text("Cancel") }
@@ -470,6 +519,8 @@ private fun SettingsCategoryContent(
     settings: BrowserSettings,
     showBack: Boolean,
     onBack: () -> Unit,
+    searchQuery: String = "",
+    onSearchQueryChange: (String) -> Unit = {},
     onUpdateSettings: ((BrowserSettings) -> BrowserSettings) -> Unit,
     onClearBrowsingData: () -> Unit,
     onCheckUpdates: () -> Unit,
@@ -490,11 +541,23 @@ private fun SettingsCategoryContent(
     onOpenPrivacy: () -> Unit
 ) {
     val context = LocalContext.current
-    SkinkFullScreenScaffold(title = category.title, onBack = onBack, showBack = showBack) { padding ->
+    val chrome = ChromeThemeTokens.colors
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(chrome.omnibox)
+    ) {
+        SettingsHeaderWithSearch(
+            title = category.title,
+            searchQuery = searchQuery,
+            onSearchQueryChange = onSearchQueryChange,
+            showBack = showBack,
+            onBack = onBack,
+            showSearch = showBack
+        )
         Column(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
+                .weight(1f)
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = SkinkSpacing.xxl)
         ) {
@@ -721,88 +784,159 @@ private fun SettingsCategoryContent(
                 }
 
                 SettingsCategory.PRIVACY -> {
-                    SkinkSectionHeader("Tracking protection")
-                    SkinkSettingSwitchRow(
-                        title = "Enhanced tracking protection",
-                        subtitle = "Block known trackers, cryptominers, and fingerprinters",
-                        checked = settings.trackingProtectionEnabled,
-                        onCheckedChange = { v -> onUpdateSettings { it.copy(trackingProtectionEnabled = v) } }
-                    )
-                    SkinkSettingSwitchRow(
-                        title = "Safe Browsing",
-                        subtitle = "Warn about malware, phishing, and harmful sites",
-                        checked = settings.safeBrowsingEnabled,
-                        onCheckedChange = { v -> onUpdateSettings { it.copy(safeBrowsingEnabled = v) } }
-                    )
-                    SkinkSettingSwitchRow(
-                        title = "Global Privacy Control",
-                        subtitle = "Send a Do Not Sell or Share signal to websites",
-                        checked = settings.gpcEnabled,
-                        onCheckedChange = { v -> onUpdateSettings { it.copy(gpcEnabled = v) } }
-                    )
-                    SkinkSettingSwitchRow(
-                        title = "Block autoplay",
-                        subtitle = "Prevent videos and audio from playing automatically",
-                        checked = settings.blockAutoplay,
-                        onCheckedChange = { v -> onUpdateSettings { it.copy(blockAutoplay = v) } }
-                    )
-                    SkinkSectionDivider()
-                    SkinkSectionHeader("Private browsing")
-                    SkinkSettingSwitchRow(
-                        title = "Biometric lock for private tabs",
-                        subtitle = "Require device unlock before viewing private tabs",
-                        checked = settings.biometricLockPrivateTabs,
-                        onCheckedChange = { v -> onUpdateSettings { it.copy(biometricLockPrivateTabs = v) } }
-                    )
-                    SkinkSettingSwitchRow(
-                        title = "Block screenshots in private tabs",
-                        subtitle = "Hide private tabs in the recent apps list and block screenshots",
-                        checked = settings.blockScreenshotsInPrivate,
-                        onCheckedChange = { v -> onUpdateSettings { it.copy(blockScreenshotsInPrivate = v) } }
-                    )
-                    SkinkSectionDivider()
-                    SkinkSectionHeader("HTTPS-Only mode")
-                    SkinkChoiceRow(
-                        options = listOf(
-                            HttpsOnlyOption.OFF to "Off",
-                            HttpsOnlyOption.PRIVATE_ONLY to "Private tabs",
-                            HttpsOnlyOption.ALL to "All tabs"
-                        ),
-                        selected = settings.httpsOnly,
-                        onSelect = { v -> onUpdateSettings { it.copy(httpsOnly = v) } }
-                    )
-                    Text(
-                        "When on, Skink upgrades connections to HTTPS and shows a warning before loading an HTTP-only page.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SkinkThemeTokens.semantic.mutedText,
-                        modifier = Modifier.padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.xs)
-                    )
-                    SkinkSectionDivider()
-                    SkinkSectionHeader("Site permissions and data")
-                    Text(
-                        "Sites ask for camera, microphone, location, and notification access when they need it. You can allow or deny each request.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SkinkThemeTokens.semantic.mutedText,
-                        modifier = Modifier.padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.xs)
-                    )
-                    SkinkSettingSwitchRow(
-                        title = "Clear browsing data on exit",
-                        subtitle = "Remove history, cookies, and cache when closing Skink",
-                        checked = settings.clearDataOnExit,
-                        onCheckedChange = { v -> onUpdateSettings { it.copy(clearDataOnExit = v) } }
-                    )
+                    val chrome = ChromeThemeTokens.colors
                     Column(
-                        modifier = Modifier.padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.sm),
-                        verticalArrangement = Arrangement.spacedBy(SkinkSpacing.sm)
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        OutlinedButton(
-                            onClick = onClearBrowsingData,
-                            modifier = Modifier.fillMaxWidth().sizeIn(minHeight = SkinkSpacing.touchTargetMin)
-                        ) { Text("Clear all browsing data") }
-                        OutlinedButton(
-                            onClick = { context.startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)) },
-                            modifier = Modifier.fillMaxWidth().sizeIn(minHeight = SkinkSpacing.touchTargetMin)
-                        ) { Text("Set as default browser") }
+                        SettingsGroupCard(title = "Current local protections") {
+                            FlowRow(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                SettingsProtectionChip(
+                                    label = if (settings.trackingProtectionEnabled) "Tracking: Strict" else "Tracking: Off",
+                                    active = settings.trackingProtectionEnabled,
+                                    icon = Icons.Rounded.Shield
+                                )
+                                SettingsProtectionChip(
+                                    label = if (settings.safeBrowsingEnabled) "Safe Browsing" else "Safe Browsing off",
+                                    active = settings.safeBrowsingEnabled,
+                                    icon = Icons.Rounded.Security
+                                )
+                                SettingsProtectionChip(
+                                    label = when (settings.httpsOnly) {
+                                        HttpsOnlyOption.ALL -> "HTTPS-Only: All"
+                                        HttpsOnlyOption.PRIVATE_ONLY -> "HTTPS-Only: Private"
+                                        HttpsOnlyOption.OFF -> "HTTPS-Only: Off"
+                                    },
+                                    active = settings.httpsOnly != HttpsOnlyOption.OFF,
+                                    icon = Icons.Rounded.Https
+                                )
+                                SettingsProtectionChip(
+                                    label = if (settings.dohOption != DohOption.OFF) "DoH active" else "System DNS",
+                                    active = settings.dohOption != DohOption.OFF,
+                                    icon = Icons.Rounded.Dns
+                                )
+                                SettingsProtectionChip(
+                                    label = if (settings.gpcEnabled) "GPC signal" else "GPC off",
+                                    active = settings.gpcEnabled,
+                                    icon = Icons.Rounded.PrivacyTip
+                                )
+                            }
+                        }
+
+                        SettingsGroupCard(title = "Tracking & connections") {
+                            SettingsSwitchRow(
+                                title = "Enhanced tracking protection (Strict)",
+                                subtitle = "Block known trackers, cryptominers, and fingerprinters locally",
+                                icon = Icons.Rounded.Shield,
+                                checked = settings.trackingProtectionEnabled,
+                                onCheckedChange = { v -> onUpdateSettings { it.copy(trackingProtectionEnabled = v) } }
+                            )
+                            Text(
+                                "Cookie prompts are handled via content-blocker filter lists rather than an engine banner toggle.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = chrome.secondaryText,
+                                modifier = Modifier.padding(start = 64.dp, end = 16.dp, bottom = 10.dp)
+                            )
+                            SettingsRowDivider()
+                            SettingsSwitchRow(
+                                title = "Safe Browsing",
+                                subtitle = "Warn about malware, phishing, and harmful sites",
+                                icon = Icons.Rounded.Security,
+                                checked = settings.safeBrowsingEnabled,
+                                onCheckedChange = { v -> onUpdateSettings { it.copy(safeBrowsingEnabled = v) } }
+                            )
+                            SettingsRowDivider()
+                            SettingsSwitchRow(
+                                title = "Global Privacy Control",
+                                subtitle = "Send a Do Not Sell or Share header to websites",
+                                icon = Icons.Rounded.PrivacyTip,
+                                checked = settings.gpcEnabled,
+                                onCheckedChange = { v -> onUpdateSettings { it.copy(gpcEnabled = v) } }
+                            )
+                            SettingsRowDivider()
+                            SettingsSwitchRow(
+                                title = "Block autoplay",
+                                subtitle = "Stop videos and audio from playing automatically",
+                                icon = Icons.Rounded.VolumeOff,
+                                checked = settings.blockAutoplay,
+                                onCheckedChange = { v -> onUpdateSettings { it.copy(blockAutoplay = v) } }
+                            )
+                        }
+
+                        SettingsGroupCard(title = "HTTPS-Only mode") {
+                            SettingsRadioOptionRow(
+                                title = "Off",
+                                subtitle = "Allow unencrypted HTTP pages without warning",
+                                icon = Icons.Rounded.Https,
+                                selected = settings.httpsOnly == HttpsOnlyOption.OFF,
+                                onSelect = { onUpdateSettings { it.copy(httpsOnly = HttpsOnlyOption.OFF) } }
+                            )
+                            SettingsRowDivider()
+                            SettingsRadioOptionRow(
+                                title = "Private tabs only",
+                                subtitle = "Upgrade connections in private browsing sessions",
+                                icon = Icons.Rounded.Https,
+                                selected = settings.httpsOnly == HttpsOnlyOption.PRIVATE_ONLY,
+                                onSelect = { onUpdateSettings { it.copy(httpsOnly = HttpsOnlyOption.PRIVATE_ONLY) } }
+                            )
+                            SettingsRowDivider()
+                            SettingsRadioOptionRow(
+                                title = "All tabs (Strict)",
+                                subtitle = "Upgrade every connection and warn before loading HTTP",
+                                icon = Icons.Rounded.Https,
+                                selected = settings.httpsOnly == HttpsOnlyOption.ALL,
+                                onSelect = { onUpdateSettings { it.copy(httpsOnly = HttpsOnlyOption.ALL) } }
+                            )
+                        }
+
+                        SettingsGroupCard(title = "Private browsing & lock") {
+                            SettingsSwitchRow(
+                                title = "Biometric lock for private tabs",
+                                subtitle = "Require device unlock before viewing private tabs",
+                                icon = Icons.Rounded.Fingerprint,
+                                checked = settings.biometricLockPrivateTabs,
+                                onCheckedChange = { v -> onUpdateSettings { it.copy(biometricLockPrivateTabs = v) } }
+                            )
+                            SettingsRowDivider()
+                            SettingsSwitchRow(
+                                title = "Block screenshots in private tabs",
+                                subtitle = "Hide private tabs in recents and prevent screenshots",
+                                icon = Icons.Rounded.NoPhotography,
+                                checked = settings.blockScreenshotsInPrivate,
+                                onCheckedChange = { v -> onUpdateSettings { it.copy(blockScreenshotsInPrivate = v) } }
+                            )
+                        }
+
+                        SettingsGroupCard(title = "Browsing data & system") {
+                            SettingsSwitchRow(
+                                title = "Clear browsing data on exit",
+                                subtitle = "Remove history, cookies, and cache when closing",
+                                icon = Icons.Rounded.DeleteSweep,
+                                checked = settings.clearDataOnExit,
+                                onCheckedChange = { v -> onUpdateSettings { it.copy(clearDataOnExit = v) } }
+                            )
+                            SettingsRowDivider()
+                            SettingsActionRow(
+                                title = "Clear all browsing data",
+                                subtitle = "Delete history, cookies, and cached site data now",
+                                icon = Icons.Rounded.DeleteSweep,
+                                destructive = true,
+                                onClick = onClearBrowsingData
+                            )
+                            SettingsRowDivider()
+                            SettingsActionRow(
+                                title = "Set as default browser",
+                                subtitle = "Open system default browser settings",
+                                icon = Icons.Rounded.OpenInBrowser,
+                                onClick = { context.startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)) }
+                            )
+                        }
                     }
                 }
 
@@ -1018,58 +1152,127 @@ private fun SettingsCategoryContent(
                 }
 
                 SettingsCategory.ADVANCED -> {
-                    SkinkSectionHeader("DNS-over-HTTPS")
-                    SkinkChoiceRow(
-                        options = listOf(
-                            DohOption.OFF to "System",
-                            DohOption.CLOUDFLARE to "Cloudflare",
-                            DohOption.QUAD9 to "Quad9",
-                            DohOption.GOOGLE to "Google",
-                            DohOption.CUSTOM to "Custom"
-                        ),
-                        selected = settings.dohOption,
-                        onSelect = { v -> onUpdateSettings { it.copy(dohOption = v) } }
-                    )
-                    if (settings.dohOption == DohOption.CUSTOM) {
-                        OutlinedTextField(
-                            value = settings.dohCustomUrl,
-                            onValueChange = { v -> onUpdateSettings { it.copy(dohCustomUrl = v.trim()) } },
-                            label = { Text("Custom DoH URL (https://…)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.xs)
-                        )
+                    val chrome = ChromeThemeTokens.colors
+                    val customDohInvalid = settings.dohOption == DohOption.CUSTOM &&
+                        settings.dohCustomUrl.isNotBlank() &&
+                        !isValidCustomDohUrl(settings.dohCustomUrl)
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        SettingsGroupCard(title = "DNS-over-HTTPS (DoH)") {
+                            SettingsRadioOptionRow(
+                                title = "System DNS",
+                                subtitle = "Use the network's default DNS resolver",
+                                icon = Icons.Rounded.Dns,
+                                selected = settings.dohOption == DohOption.OFF,
+                                onSelect = { onUpdateSettings { it.copy(dohOption = DohOption.OFF) } }
+                            )
+                            SettingsRowDivider()
+                            SettingsRadioOptionRow(
+                                title = "Cloudflare",
+                                subtitle = "https://cloudflare-dns.com/dns-query",
+                                icon = Icons.Rounded.Dns,
+                                selected = settings.dohOption == DohOption.CLOUDFLARE,
+                                onSelect = { onUpdateSettings { it.copy(dohOption = DohOption.CLOUDFLARE) } }
+                            )
+                            SettingsRowDivider()
+                            SettingsRadioOptionRow(
+                                title = "Quad9",
+                                subtitle = "https://dns.quad9.net/dns-query",
+                                icon = Icons.Rounded.Dns,
+                                selected = settings.dohOption == DohOption.QUAD9,
+                                onSelect = { onUpdateSettings { it.copy(dohOption = DohOption.QUAD9) } }
+                            )
+                            SettingsRowDivider()
+                            SettingsRadioOptionRow(
+                                title = "Google",
+                                subtitle = "https://dns.google/dns-query",
+                                icon = Icons.Rounded.Dns,
+                                selected = settings.dohOption == DohOption.GOOGLE,
+                                onSelect = { onUpdateSettings { it.copy(dohOption = DohOption.GOOGLE) } }
+                            )
+                            SettingsRowDivider()
+                            SettingsRadioOptionRow(
+                                title = "Custom provider",
+                                subtitle = "Specify an HTTPS DNS-over-HTTPS endpoint",
+                                icon = Icons.Rounded.Dns,
+                                selected = settings.dohOption == DohOption.CUSTOM,
+                                onSelect = { onUpdateSettings { it.copy(dohOption = DohOption.CUSTOM) } }
+                            )
+                            if (settings.dohOption == DohOption.CUSTOM) {
+                                OutlinedTextField(
+                                    value = settings.dohCustomUrl,
+                                    onValueChange = { v -> onUpdateSettings { it.copy(dohCustomUrl = v.trim()) } },
+                                    label = { Text("Custom DoH URL (https://…)") },
+                                    isError = customDohInvalid,
+                                    supportingText = {
+                                        Text(
+                                            if (customDohInvalid) "Enter a valid https:// URL with a hostname."
+                                            else "Resolver validation stays enforced by the network engine."
+                                        )
+                                    },
+                                    singleLine = true,
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                                )
+                            }
+                            Text(
+                                "DNS-over-HTTPS encrypts domain lookups. Downloads and Reader view follow the same DoH option.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = chrome.secondaryText,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                            )
+                        }
+
+                        SettingsGroupCard(title = "Proxy (downloads and reader view)") {
+                            OutlinedTextField(
+                                value = settings.proxyUrl,
+                                onValueChange = { v -> onUpdateSettings { it.copy(proxyUrl = v.trim()) } },
+                                label = { Text("Proxy URL (http://host:port or socks5://host:port)") },
+                                singleLine = true,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                            )
+                            Text(
+                                "Used by downloads without a per-request proxy and by Reader view fetches. Leave blank for direct connections.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = chrome.secondaryText,
+                                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
+                            )
+                        }
+
+                        SettingsGroupCard(title = "Vault, import & encrypted backup") {
+                            if (onOpenPasswordsAndData != null) {
+                                SettingsActionRow(
+                                    title = "Local autofill vault & data tools",
+                                    subtitle = "Encrypted backup, bookmark & credential import/export",
+                                    icon = Icons.Rounded.Key,
+                                    onClick = onOpenPasswordsAndData
+                                )
+                                SettingsRowDivider()
+                            }
+                            SettingsActionRow(
+                                title = "Privacy and security settings",
+                                subtitle = "Tracking protection, HTTPS-Only, biometric lock",
+                                icon = Icons.Rounded.Policy,
+                                onClick = onOpenPrivacy
+                            )
+                        }
+
+                        SettingsGroupCard(title = "Web engine") {
+                            Text(
+                                "GeckoView renders webpages and runs WebExtensions; libtorrent4j powers BitTorrent. Desktop site mode is available per tab from the menu and Page information.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = chrome.secondaryText,
+                                modifier = Modifier.padding(16.dp)
+                            )
+                        }
                     }
-                    Text(
-                        "DNS-over-HTTPS encrypts domain lookups. If the selected resolver is unreachable, pages may fail to load until you choose another option.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SkinkThemeTokens.semantic.mutedText,
-                        modifier = Modifier.padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.xs)
-                    )
-                    SkinkSectionDivider()
-                    SkinkSectionHeader("Web engine")
-                    Text(
-                        "Skink uses GeckoView for page rendering and WebExtensions, and libtorrent4j for BitTorrent. JavaScript runs per site and can be turned off per site only where the engine supports it; desktop site mode is available per tab from the browser menu and Page information.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SkinkThemeTokens.semantic.mutedText,
-                        modifier = Modifier.padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.xs)
-                    )
-                    SkinkSectionDivider()
-                    SkinkSectionHeader("Passwords, import and backup")
-                    if (onOpenPasswordsAndData != null) {
-                        OutlinedButton(
-                            onClick = onOpenPasswordsAndData,
-                            modifier = Modifier.padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.sm).sizeIn(minHeight = SkinkSpacing.touchTargetMin)
-                        ) { Text("Passwords and data tools") }
-                    }
-                    Text(
-                        "Export or import bookmarks and passwords, and create or restore encrypted local backups from the data tools screen.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SkinkThemeTokens.semantic.mutedText,
-                        modifier = Modifier.padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.xs)
-                    )
-                    SkinkSectionDivider()
-                    SkinkSectionHeader("Privacy and security shortcuts")
-                    SettingsLinkRow("Privacy and security settings", "HTTPS-Only, tracking protection, site permissions", onOpenPrivacy)
                 }
 
                 SettingsCategory.ABOUT -> {
@@ -1175,4 +1378,15 @@ private fun modeLabel(option: DarkModeOption): String = when (option) {
     DarkModeOption.SYSTEM -> "System"
     DarkModeOption.LIGHT -> "Light"
     DarkModeOption.DARK -> "Dark"
+}
+
+private fun categoryKeywords(category: SettingsCategory): String = when (category) {
+    SettingsCategory.GENERAL -> "startup new tab shortcuts bookmarks downloads closed"
+    SettingsCategory.SEARCH -> "search engine duckduckgo google wikipedia suggestions custom"
+    SettingsCategory.APPEARANCE -> "theme dark light dynamic color bottom toolbar tabs grid font scale"
+    SettingsCategory.PRIVACY -> "tracking strict cookie filter safe browsing gpc autoplay https biometric lock screenshot clear exit"
+    SettingsCategory.DOWNLOADS -> "storage folder saf rules domain torrent seeding ratio peers queue"
+    SettingsCategory.EXTENSIONS -> "add-ons manifest permissions private"
+    SettingsCategory.ADVANCED -> "dns doh cloudflare quad9 google custom proxy vault backup import export passwords"
+    SettingsCategory.ABOUT -> "version update diagnostics geckoview libtorrent"
 }

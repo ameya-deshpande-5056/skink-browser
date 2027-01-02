@@ -328,7 +328,16 @@ fun SkinkTheme(
         )
     } else if (dark) DarkSemanticColors else LightSemanticColors
 
-    CompositionLocalProvider(LocalSemanticColors provides semantic) {
+    val chromeColors = when {
+        isPrivateTab -> PrivateChromeColors
+        dark -> DarkChromeColors
+        else -> LightChromeColors
+    }
+
+    CompositionLocalProvider(
+        LocalSemanticColors provides semantic,
+        LocalChromeColors provides chromeColors
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = SkinkTypography,

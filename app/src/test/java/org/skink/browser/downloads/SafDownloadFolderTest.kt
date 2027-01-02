@@ -259,8 +259,12 @@ class SafDownloadFolderTest {
         val base = "http://127.0.0.1:${server!!.address.port}"
         val engine = engine()
 
-        val idA = engine.enqueue(DownloadRequest(url = "$base/a.bin", targetPath = "a.bin"))
-        val idB = engine.enqueue(DownloadRequest(url = "$base/b.bin", targetPath = "b.bin"))
+        val idA = engine.enqueue(
+            DownloadRequest(url = "$base/a.bin", targetPath = "a.bin", allowPrivateNetworkRedirects = true)
+        )
+        val idB = engine.enqueue(
+            DownloadRequest(url = "$base/b.bin", targetPath = "b.bin", allowPrivateNetworkRedirects = true)
+        )
         awaitCompleted(engine, listOf(idA, idB))
         assertEquals(listOf("a.bin", "b.bin"), provider.names())
         assertTrue(payloadA.contentEquals(provider.contentsOf("a.bin")))
@@ -269,7 +273,9 @@ class SafDownloadFolderTest {
         assertTrue(recA.targetPath.startsWith("content://"))
         assertEquals(0, File(engine.downloadDirectory(), ".skink_staging/$idA").list()?.size ?: 0)
 
-        val idSlow = engine.enqueue(DownloadRequest(url = "$base/slow.bin", targetPath = "slow.bin"))
+        val idSlow = engine.enqueue(
+            DownloadRequest(url = "$base/slow.bin", targetPath = "slow.bin", allowPrivateNetworkRedirects = true)
+        )
         val deadline = System.currentTimeMillis() + 5_000
         while (System.currentTimeMillis() < deadline) {
             val rec = engine.allRecords().first { it.id == idSlow }

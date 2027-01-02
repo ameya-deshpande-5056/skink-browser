@@ -4,6 +4,7 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
+import android.os.Environment
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -14,14 +15,56 @@ import org.skink.browser.data.BrowserSettings
 import org.skink.browser.data.BrowserStorage
 import org.skink.browser.data.DohOption
 import org.skink.browser.data.HttpsOnlyOption
+import org.skink.browser.downloads.DownloadEngine
+import org.skink.browser.downloads.DownloadScheduler
+import org.skink.browser.downloads.DownloadStore
+import org.skink.browser.torrent.TorrentEngine
+import java.io.File
 
 /**
  * Application entry point holding the single shared [GeckoRuntime] instance.
  */
 class SkinkApplication : Application() {
 
+    override fun onCreate() {
+        super.onCreate()
+        // Remove temporary .torrent picks left by older builds or after a crash.
+        TorrentEngine.cleanupStalePickedTorrentFiles(cacheDir)
+    }
+
     /** Application-wide scope so downloads and torrents survive activity destruction. */
     val applicationScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    /** Download folder used when no SAF folder is selected. */
+    val downloadDir: File by lazy {
+        getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: File(filesDir, "Downloads")
+    }
+
+    private val downloadStore: DownloadStore by lazy { DownloadStore(this) }
+
+    /**
+     * Download and torrent engines live in the process, not in an activity. A recreated
+     * activity must not start a second engine for the same download records.
+     */
+    val downloadEngine: DownloadEngine by lazy {
+        DownloadEngine(
+            defaultDownloadDir = downloadDir,
+            scope = applicationScope,
+            appContext = this,
+            onNotifyLowMemoryBufferShrink = { message ->
+                android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
+            },
+            store = downloadStore
+        )
+    }
+
+    val downloadScheduler: DownloadScheduler by lazy {
+        DownloadScheduler(downloadEngine, downloadStore, this)
+    }
+
+    val torrentEngine: TorrentEngine by lazy {
+        TorrentEngine(downloadDir, applicationScope, downloadStore).also { it.restoreSavedTorrents() }
+    }
 
     val geckoRuntime: GeckoRuntime by lazy {
         val saved = BrowserStorage(this).loadSettings()
@@ -108,6 +151,9 @@ class SkinkApplication : Application() {
                 if (s.dohCustomUrl.startsWith("https://")) {
                     rs.setTrustedRecursiveResolverUri(s.dohCustomUrl)
                     rs.setTrustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_ONLY)
+                } else {
+                    // An invalid custom endpoint must not leave a previous resolver active.
+                    rs.setTrustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_OFF)
                 }
             }
         }

@@ -56,7 +56,9 @@ import org.skink.browser.data.TabGroupColor
 import org.skink.browser.downloads.BlobChunkAssembler
 import org.skink.browser.downloads.BlobDownload
 import org.skink.browser.downloads.BlobEndReply
+import org.skink.browser.data.downloadDohUrl
 import org.skink.browser.downloads.DownloadCategories
+import org.skink.browser.downloads.DownloadHttpClients
 import org.skink.browser.downloads.DownloadRequest
 import org.skink.browser.features.AutofillVaultData
 import org.skink.browser.features.KeystoreVault
@@ -155,10 +157,8 @@ class TabManager(
 ) {
     private val sessions = mutableMapOf<String, GeckoSession>()
     private val savedSessionStates = mutableMapOf<String, String>()
-    private val http = OkHttpClient()
     private val json = Json { ignoreUnknownKeys = true }
     private var suggestionJob: Job? = null
-    private var readerExtensionInstalled = false
 
     private val _state = MutableStateFlow(
         BrowserUiState(
@@ -661,7 +661,7 @@ class TabManager(
                 request: GeckoSession.NavigationDelegate.LoadRequest
             ): GeckoResult<AllowOrDeny> {
                 val uri = Uri.parse(request.uri)
-                if (uri.host?.endsWith("addons.mozilla.org") == true &&
+                if (isAddonsMozillaOrg(uri.host) &&
                     uri.path?.endsWith(".xpi", ignoreCase = true) == true
                 ) {
                     onInstallXpiUrl(uri)
@@ -1130,21 +1130,50 @@ class TabManager(
         _state.update { it.copy(findMatchCount = 0, findCurrentIndex = 0) }
     }
 
+    /** In-app fetches use the download network policy: proxy, DoH and SSRF blocking. */
+    private fun buildPolicyHttpClient(): OkHttpClient {
+        val settings = _state.value.settings
+        return DownloadHttpClients.build(
+            proxyUrl = settings.proxyUrl,
+            dohUrl = settings.downloadDohUrl(),
+            allowPrivateNetworkRedirects = false
+        )
+    }
+
     fun openReaderMode() {
         val tab = _state.value.tabs.firstOrNull { it.id == _state.value.activeTabId } ?: return
-        if (!tab.url.startsWith("http")) return
-        if (!readerExtensionInstalled) {
-            readerExtensionInstalled = true
-            runtime.webExtensionController.installBuiltIn("resource://android/assets/extensions/skink-reader/")
+        if (!tab.url.startsWith("http")) {
+            showToast("Reader view works on web pages only")
+            return
         }
-        // Lightweight fallback extraction if extension message isn't ready yet
-        _state.update {
-            it.copy(
-                readerArticle = ReaderArticle(
-                    title = tab.title,
-                    paragraphs = listOf("Reader view active for ${tab.url}. Use Read Aloud below to listen.")
+        val url = tab.url
+        showToast("Opening reader view…")
+        scope.launch {
+            val extracted = withContext(Dispatchers.IO) {
+                val client = buildPolicyHttpClient()
+                try {
+                    runCatching {
+                        client.newCall(Request.Builder().url(url).build()).execute().use { resp ->
+                            if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                            ReaderExtractor.extract(resp.body.string(), tab.title)
+                        }
+                    }.getOrNull()
+                } finally {
+                    DownloadHttpClients.shutdown(client)
+                }
+            }
+            if (extracted == null || extracted.paragraphs.isEmpty()) {
+                showToast("Reader view could not extract text from this page")
+                return@launch
+            }
+            _state.update {
+                it.copy(
+                    readerArticle = ReaderArticle(
+                        title = extracted.title.ifBlank { tab.title },
+                        paragraphs = extracted.paragraphs
+                    )
                 )
-            )
+            }
         }
     }
 
@@ -1198,13 +1227,18 @@ class TabManager(
         val offlineFile = if (saveOffline) "page_${tab.url.hashCode()}.html" else null
         if (offlineFile != null) {
             scope.launch(Dispatchers.IO) {
-                runCatching {
-                    http.newCall(Request.Builder().url(tab.url).build()).execute().use { resp ->
-                        resp.body.string().let { html ->
-                            File(storage.offlineDir, offlineFile).writeText(html)
+                val client = buildPolicyHttpClient()
+                try {
+                    runCatching {
+                        client.newCall(Request.Builder().url(tab.url).build()).execute().use { resp ->
+                            resp.body.string().let { html ->
+                                File(storage.offlineDir, offlineFile).writeText(html)
+                            }
                         }
-                    }
-                }.getOrNull()
+                    }.getOrNull()
+                } finally {
+                    DownloadHttpClients.shutdown(client)
+                }
             }
         }
         _state.update { s ->
@@ -1348,19 +1382,24 @@ class TabManager(
         suggestionJob = scope.launch {
             delay(180)
             val results = withContext(Dispatchers.IO) {
-                runCatching {
-                    val encoded = URLEncoder.encode(query, "UTF-8")
-                    val req = Request.Builder()
-                        .url("https://duckduckgo.com/ac/?q=$encoded&type=list")
-                        .build()
-                    http.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) return@use emptyList()
-                        val body = resp.body.string()
-                        val arr = json.parseToJsonElement(body).jsonArray
-                        if (arr.size >= 2) arr[1].jsonArray.map { it.jsonPrimitive.content }.take(5)
-                        else emptyList()
-                    }
-                }.getOrDefault(emptyList())
+                val client = buildPolicyHttpClient()
+                try {
+                    runCatching {
+                        val encoded = URLEncoder.encode(query, "UTF-8")
+                        val req = Request.Builder()
+                            .url("https://duckduckgo.com/ac/?q=$encoded&type=list")
+                            .build()
+                        client.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) return@use emptyList()
+                            val body = resp.body.string()
+                            val arr = json.parseToJsonElement(body).jsonArray
+                            if (arr.size >= 2) arr[1].jsonArray.map { it.jsonPrimitive.content }.take(5)
+                            else emptyList()
+                        }
+                    }.getOrDefault(emptyList())
+                } finally {
+                    DownloadHttpClients.shutdown(client)
+                }
             }
             _state.update { it.copy(suggestions = results) }
         }
@@ -1467,6 +1506,12 @@ class TabManager(
         )
 
         fun isAllowedExternalScheme(scheme: String): Boolean = scheme.lowercase() in ALLOWED_EXTERNAL_SCHEMES
+
+        /** True only for addons.mozilla.org and its subdomains, not lookalike hosts. */
+        fun isAddonsMozillaOrg(host: String?): Boolean {
+            val h = host?.lowercase() ?: return false
+            return h == "addons.mozilla.org" || h.endsWith(".addons.mozilla.org")
+        }
 
         fun resolveInputToUrl(input: String, searchTemplate: String): String {
             val trimmed = input.trim()

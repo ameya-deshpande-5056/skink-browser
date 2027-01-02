@@ -16,7 +16,7 @@ import java.util.concurrent.atomic.AtomicLong
  * compatible audio representations, fetches init + media segments, and losslessly
  * muxes them with the LGPL FFmpeg JNI remuxer.
  */
-class DashDownloader(private val http: OkHttpClient = OkHttpClient()) {
+class DashDownloader(private val http: OkHttpClient) {
 
     suspend fun download(
         manifestUrl: String,
@@ -51,7 +51,8 @@ class DashDownloader(private val http: OkHttpClient = OkHttpClient()) {
                         else -> "vtt"
                     }
                     val baseName = targetFile.nameWithoutExtension
-                    val sidecar = File(targetFile.parentFile, "$baseName.${rep.id.ifBlank { idx.toString() }}.$ext")
+                    val safeId = safeSidecarId(rep.id, idx.toString())
+                    val sidecar = File(targetFile.parentFile, "$baseName.$safeId.$ext")
                     subFile.copyTo(sidecar, overwrite = true)
                 }
             }
@@ -175,6 +176,12 @@ class DashDownloader(private val http: OkHttpClient = OkHttpClient()) {
             val path = runCatching { java.net.URI(url).path.orEmpty() }.getOrDefault(url.substringBefore('?'))
             return path.endsWith(".mpd", ignoreCase = true)
         }
+
+        /** Representation ids come from the manifest and must not act as a path segment. */
+        fun safeSidecarId(raw: String, fallback: String = "0"): String =
+            raw.replace(Regex("[^A-Za-z0-9_-]"), "_")
+                .take(40)
+                .ifBlank { fallback.ifBlank { "0" } }
 
         fun dashTargetFile(target: File): File {
             val ext = target.extension.lowercase()

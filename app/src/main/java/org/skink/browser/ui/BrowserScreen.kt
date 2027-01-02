@@ -19,6 +19,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -30,9 +31,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -125,7 +128,9 @@ import org.skink.browser.data.BrowserStorage
 import org.skink.browser.data.SavedTab
 import org.skink.browser.data.TabGroupColor
 import org.skink.browser.data.ToolbarShortcut
+import org.skink.browser.data.downloadDohUrl
 import org.skink.browser.downloads.DownloadEngine
+import org.skink.browser.downloads.DownloadHttpClients
 import org.skink.browser.downloads.DownloadFolderAccess
 import org.skink.browser.downloads.DownloadRecord
 import org.skink.browser.downloads.DownloadRequest
@@ -170,8 +175,12 @@ import org.skink.browser.ui.screens.HistoryScreen
 import org.skink.browser.ui.screens.NewTabPage
 import org.skink.browser.ui.screens.PageContextMenuContent
 import org.skink.browser.ui.screens.PageInfoContent
+import org.skink.browser.ui.screens.ReaderModeOverlay
+import org.skink.browser.ui.screens.ReadingListOverlay
 import org.skink.browser.ui.screens.SettingsScreen
 import org.skink.browser.ui.screens.TabSwitcherScreen
+import org.skink.browser.ui.theme.ChromeThemeTokens
+import org.skink.browser.ui.theme.isTabletLayout
 import org.skink.browser.ui.theme.SkinkElevation
 import org.skink.browser.ui.theme.SkinkGroupColors
 import org.skink.browser.ui.theme.SkinkShapes
@@ -180,7 +189,6 @@ import org.skink.browser.ui.theme.SkinkSpacing
 import org.skink.browser.ui.theme.SkinkThemeTokens
 import org.skink.browser.update.AppUpdater
 import org.skink.browser.update.UpdateCheckResult
-import okhttp3.OkHttpClient
 import java.io.File
 
 private data class SiteGrabUiState(
@@ -515,7 +523,13 @@ fun BrowserScreen(
                 val startRendered = renderedResult.getOrNull()
                 siteGrabJob = scope.launch {
                     var navigated = false
-                    val result = SiteGrabber(OkHttpClient(), outDir).grab(
+                    val grabClient = DownloadHttpClients.build(
+                        proxyUrl = settings.proxyUrl,
+                        dohUrl = settings.downloadDohUrl(),
+                        allowPrivateNetworkRedirects = false
+                    )
+                    val result = try {
+                        SiteGrabber(grabClient, outDir).grab(
                         startUrl = pageUrl,
                         options = SiteGrabberOptions(
                             depth = 1,
@@ -540,6 +554,9 @@ fun BrowserScreen(
                             }
                         }
                     )
+                    } finally {
+                        DownloadHttpClients.shutdown(grabClient)
+                    }
                     if (!isActive) return@launch
                     siteGrabJob = null
                     siteGrab = null
@@ -841,175 +858,192 @@ fun BrowserScreen(
                             onRequestPrivateUnlock = onRequestPrivateUnlock
                         )
                     } else {
-                        val useBottomToolbar = windowInfo.isCompact && settings.bottomToolbar
-                        val toolbar: @Composable () -> Unit = {
-                            if (!uiState.isFullscreen) {
-                                Column(modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
-                                    if (useBottomToolbar) {
-                                        if (activeTab?.isLoading == true) {
-                                            LinearProgressIndicator(
-                                                progress = { activeTab.progress / 100f },
-                                                modifier = Modifier.fillMaxWidth().height(SkinkSpacing.progressHeight)
-                                            )
-                                        } else {
-                                            HorizontalDivider(color = SkinkThemeTokens.semantic.divider)
-                                        }
-                                    }
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = SkinkSpacing.toolbarHeight)
-                                            .pointerInput(Unit) {
-                                                detectHorizontalDragGestures(
-                                                    onDragStart = {
-                                                        toolbarSwipeAccum = 0f
-                                                        toolbarSwipeTriggered = false
-                                                    },
-                                                    onHorizontalDrag = { change, dragAmount ->
-                                                        change.consume()
-                                                        toolbarSwipeAccum += dragAmount
-                                                        if (!toolbarSwipeTriggered) {
-                                                            when {
-                                                                toolbarSwipeAccum >= 64f -> {
-                                                                    toolbarSwipeTriggered = true
-                                                                    tabManager.switchAdjacentTab(-1)
-                                                                    tabManager.showToast("Previous tab")
-                                                                }
-                                                                toolbarSwipeAccum <= -64f -> {
-                                                                    toolbarSwipeTriggered = true
-                                                                    tabManager.switchAdjacentTab(1)
-                                                                    tabManager.showToast("Next tab")
-                                                                }
-                                                            }
-                                                        }
-                                                    },
-                                                    onDragEnd = {
-                                                        toolbarSwipeAccum = 0f
-                                                        toolbarSwipeTriggered = false
-                                                    },
-                                                    onDragCancel = {
-                                                        toolbarSwipeAccum = 0f
-                                                        toolbarSwipeTriggered = false
-                                                    }
+                        val chrome = ChromeThemeTokens.colors
+                        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                            val isExpandedChrome = isTabletLayout(maxWidth)
+                            val chromeWindowInfo = if (isExpandedChrome && windowInfo.isCompact) {
+                                windowInfo.copy(widthClass = org.skink.browser.ui.adaptive.SkinkWidthClass.MEDIUM)
+                            } else if (!isExpandedChrome && !windowInfo.isCompact) {
+                                windowInfo.copy(widthClass = org.skink.browser.ui.adaptive.SkinkWidthClass.COMPACT)
+                            } else {
+                                windowInfo
+                            }
+                            val useBottomToolbar = !isExpandedChrome && settings.bottomToolbar
+                            val toolbar: @Composable () -> Unit = {
+                                if (!uiState.isFullscreen) {
+                                    Column(modifier = Modifier.fillMaxWidth().background(chrome.toolbar)) {
+                                        if (useBottomToolbar) {
+                                            if (activeTab?.isLoading == true) {
+                                                LinearProgressIndicator(
+                                                    progress = { activeTab.progress / 100f },
+                                                    color = chrome.progressIndicator,
+                                                    trackColor = chrome.progressTrack,
+                                                    modifier = Modifier.fillMaxWidth().height(2.dp)
                                                 )
+                                            } else {
+                                                HorizontalDivider(color = chrome.tabDivider.copy(alpha = 0.5f))
                                             }
-                                            .padding(horizontal = SkinkSpacing.xs),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        BrowserToolbarContent(
-                                            windowInfo = windowInfo,
-                                            activeTab = activeTab,
-                                            isBookmarked = isBookmarked,
-                                            tabCount = uiState.tabs.size,
-                                            settings = settings,
-                                            onBack = { if (!tabManager.goBack()) openInBrowser() },
-                                            onForward = { tabManager.goForward() },
-                                            onOpenEditor = openEditor,
-                                            onReloadOrStop = { if (activeTab?.isLoading == true) tabManager.stop() else tabManager.reload() },
-                                            onHome = { tabManager.loadInActiveTab("about:blank") },
-                                            onBookmark = { toggleBookmarkWithUndo() },
-                                            onDownloads = { destination = SkinkDestination.DOWNLOADS; sidePanelDestination = if (windowInfo.isTablet) SkinkDestination.DOWNLOADS else null },
-                                            onExtensions = { destination = SkinkDestination.EXTENSIONS; sidePanelDestination = if (windowInfo.isTablet) SkinkDestination.EXTENSIONS else null },
-                                            onTabs = {
-                                                captureActiveTabPreview()
-                                                showTabSwitcher = true
-                                                openInBrowser()
-                                            },
-                                            onShortcut = { shortcut ->
-                                                destination = when (shortcut) {
-                                                    ToolbarShortcut.DOWNLOADS -> SkinkDestination.DOWNLOADS
-                                                    ToolbarShortcut.BOOKMARKS -> SkinkDestination.BOOKMARKS
-                                                    ToolbarShortcut.EXTENSIONS -> SkinkDestination.EXTENSIONS
-                                                    ToolbarShortcut.TABS -> {
-                                                        captureActiveTabPreview()
-                                                        showTabSwitcher = true
-                                                        SkinkDestination.BROWSER
-                                                    }
-                                                    ToolbarShortcut.NONE -> SkinkDestination.BROWSER
-                                                }
-                                            },
-                                            onMore = { showMenu = true }
-                                        )
-                                    }
-                                    if (extState.actions.isNotEmpty()) {
+                                        }
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .horizontalScroll(rememberScrollState())
-                                                .padding(horizontal = SkinkSpacing.sm, vertical = SkinkSpacing.xxs),
-                                            horizontalArrangement = Arrangement.spacedBy(SkinkSpacing.sm),
+                                                .pointerInput(Unit) {
+                                                    detectHorizontalDragGestures(
+                                                        onDragStart = {
+                                                            toolbarSwipeAccum = 0f
+                                                            toolbarSwipeTriggered = false
+                                                        },
+                                                        onHorizontalDrag = { change, dragAmount ->
+                                                            change.consume()
+                                                            toolbarSwipeAccum += dragAmount
+                                                            if (!toolbarSwipeTriggered) {
+                                                                when {
+                                                                    toolbarSwipeAccum >= 64f -> {
+                                                                        toolbarSwipeTriggered = true
+                                                                        tabManager.switchAdjacentTab(-1)
+                                                                        tabManager.showToast("Previous tab")
+                                                                    }
+                                                                    toolbarSwipeAccum <= -64f -> {
+                                                                        toolbarSwipeTriggered = true
+                                                                        tabManager.switchAdjacentTab(1)
+                                                                        tabManager.showToast("Next tab")
+                                                                    }
+                                                                }
+                                                            }
+                                                        },
+                                                        onDragEnd = {
+                                                            toolbarSwipeAccum = 0f
+                                                            toolbarSwipeTriggered = false
+                                                        },
+                                                        onDragCancel = {
+                                                            toolbarSwipeAccum = 0f
+                                                            toolbarSwipeTriggered = false
+                                                        }
+                                                    )
+                                                },
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            extState.actions.forEach { act ->
-                                                AssistChip(
-                                                    onClick = { extensionManager.triggerAction(act) },
-                                                    modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin),
-                                                    label = {
-                                                        val badge = act.badgeText?.takeIf { it.isNotBlank() }?.let { " $it" }.orEmpty()
-                                                        Text("${act.title.take(18)}$badge", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            BrowserToolbarContent(
+                                                windowInfo = chromeWindowInfo,
+                                                activeTab = activeTab,
+                                                isBookmarked = isBookmarked,
+                                                tabCount = uiState.tabs.size,
+                                                settings = settings,
+                                                onBack = { if (!tabManager.goBack()) openInBrowser() },
+                                                onForward = { tabManager.goForward() },
+                                                onOpenEditor = openEditor,
+                                                onReloadOrStop = { if (activeTab?.isLoading == true) tabManager.stop() else tabManager.reload() },
+                                                onHome = { tabManager.loadInActiveTab("about:blank") },
+                                                onBookmark = { toggleBookmarkWithUndo() },
+                                                onDownloads = { destination = SkinkDestination.DOWNLOADS; sidePanelDestination = if (isExpandedChrome) SkinkDestination.DOWNLOADS else null },
+                                                onExtensions = { destination = SkinkDestination.EXTENSIONS; sidePanelDestination = if (isExpandedChrome) SkinkDestination.EXTENSIONS else null },
+                                                onTabs = {
+                                                    captureActiveTabPreview()
+                                                    showTabSwitcher = true
+                                                    openInBrowser()
+                                                },
+                                                onShortcut = { shortcut ->
+                                                    destination = when (shortcut) {
+                                                        ToolbarShortcut.DOWNLOADS -> SkinkDestination.DOWNLOADS
+                                                        ToolbarShortcut.BOOKMARKS -> SkinkDestination.BOOKMARKS
+                                                        ToolbarShortcut.EXTENSIONS -> SkinkDestination.EXTENSIONS
+                                                        ToolbarShortcut.TABS -> {
+                                                            captureActiveTabPreview()
+                                                            showTabSwitcher = true
+                                                            SkinkDestination.BROWSER
+                                                        }
+                                                        ToolbarShortcut.NONE -> SkinkDestination.BROWSER
                                                     }
-                                                )
+                                                },
+                                                onMore = { showMenu = true },
+                                                extActions = if (isExpandedChrome) extState.actions else emptyList(),
+                                                onTriggerExtensionAction = { extensionManager.triggerAction(it) },
+                                                isOmniboxFocused = isEditingAddress
+                                            )
+                                        }
+                                        if (!isExpandedChrome && extState.actions.isNotEmpty()) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .horizontalScroll(rememberScrollState())
+                                                    .padding(horizontal = SkinkSpacing.sm, vertical = SkinkSpacing.xxs),
+                                                horizontalArrangement = Arrangement.spacedBy(SkinkSpacing.sm),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                extState.actions.forEach { act ->
+                                                    AssistChip(
+                                                        onClick = { extensionManager.triggerAction(act) },
+                                                        modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin),
+                                                        label = {
+                                                            val badge = act.badgeText?.takeIf { it.isNotBlank() }?.let { " $it" }.orEmpty()
+                                                            Text("${act.title.take(18)}$badge", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                        }
+                                                    )
+                                                }
                                             }
                                         }
-                                    }
-                                    if (!useBottomToolbar) {
-                                        if (activeTab?.isLoading == true) {
-                                            LinearProgressIndicator(
-                                                progress = { activeTab.progress / 100f },
-                                                modifier = Modifier.fillMaxWidth().height(SkinkSpacing.progressHeight)
-                                            )
-                                        } else {
-                                            HorizontalDivider(color = SkinkThemeTokens.semantic.divider)
+                                        if (!useBottomToolbar) {
+                                            if (activeTab?.isLoading == true) {
+                                                LinearProgressIndicator(
+                                                    progress = { activeTab.progress / 100f },
+                                                    color = chrome.progressIndicator,
+                                                    trackColor = chrome.progressTrack,
+                                                    modifier = Modifier.fillMaxWidth().height(2.dp)
+                                                )
+                                            } else {
+                                                HorizontalDivider(color = chrome.tabDivider.copy(alpha = 0.5f))
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
 
-                        Scaffold(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .then(
-                                    if (uiState.isFullscreen) Modifier
-                                    else Modifier.systemBarsPadding().imePadding()
-                                ),
-                            snackbarHost = { SnackbarHost(snackbarHostState) },
-                            containerColor = MaterialTheme.colorScheme.background,
-                            topBar = {
-                                Column(modifier = Modifier.fillMaxWidth()) {
-                                    if (!uiState.isFullscreen && windowInfo.isTablet) {
-                                        BrowserTabStrip(
-                                            tabs = uiState.tabs.filter { it.isPrivate == activeIsPrivate },
-                                            activeTabId = uiState.activeTabId,
-                                            isPrivate = activeIsPrivate,
-                                            onSelectTab = { id ->
-                                                val tab = uiState.tabs.firstOrNull { it.id == id }
-                                                val action = {
-                                                    tabManager.selectTab(id)
-                                                    openInBrowser()
+                            Scaffold(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .then(
+                                        if (uiState.isFullscreen) Modifier
+                                        else Modifier
+                                            .statusBarsPadding()
+                                            .navigationBarsPadding()
+                                            .imePadding()
+                                    ),
+                                snackbarHost = { SnackbarHost(snackbarHostState) },
+                                containerColor = MaterialTheme.colorScheme.background,
+                                topBar = {
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        if (!uiState.isFullscreen && isExpandedChrome) {
+                                            BrowserTabStrip(
+                                                tabs = uiState.tabs.filter { it.isPrivate == activeIsPrivate },
+                                                activeTabId = uiState.activeTabId,
+                                                isPrivate = activeIsPrivate,
+                                                onSelectTab = { id ->
+                                                    val tab = uiState.tabs.firstOrNull { it.id == id }
+                                                    val action = {
+                                                        tabManager.selectTab(id)
+                                                        openInBrowser()
+                                                    }
+                                                    if (tab?.isPrivate == true && settings.biometricLockPrivateTabs && !uiState.privateTabsUnlocked) {
+                                                        onRequestPrivateUnlock { action() }
+                                                    } else {
+                                                        action()
+                                                    }
+                                                },
+                                                onCloseTab = { id -> tabManager.closeTab(id) },
+                                                onNewTab = {
+                                                    if (activeIsPrivate) openPrivateNewTab(null)
+                                                    else {
+                                                        tabManager.newTab()
+                                                        openInBrowser()
+                                                    }
+                                                },
+                                                onOpenSwitcher = {
+                                                    captureActiveTabPreview()
+                                                    showTabSwitcher = true
                                                 }
-                                                if (tab?.isPrivate == true && settings.biometricLockPrivateTabs && !uiState.privateTabsUnlocked) {
-                                                    onRequestPrivateUnlock { action() }
-                                                } else {
-                                                    action()
-                                                }
-                                            },
-                                            onCloseTab = { id -> tabManager.closeTab(id) },
-                                            onNewTab = {
-                                                if (activeIsPrivate) openPrivateNewTab(null)
-                                                else {
-                                                    tabManager.newTab()
-                                                    openInBrowser()
-                                                }
-                                            },
-                                            onOpenSwitcher = {
-                                                captureActiveTabPreview()
-                                                showTabSwitcher = true
-                                            }
-                                        )
-                                        HorizontalDivider(color = SkinkThemeTokens.semantic.divider)
-                                    }
-                                    if (!useBottomToolbar) toolbar()
+                                            )
+                                        }
+                                        if (!useBottomToolbar) toolbar()
                                     if (shouldShowBookmarksBar(windowInfo, settings, uiState.bookmarks)) {
                                         Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
                                             Row(
@@ -1115,6 +1149,7 @@ fun BrowserScreen(
                                     )
                                 }
                             }
+                        }
                         }
                     }
 
@@ -1239,30 +1274,28 @@ fun BrowserScreen(
     // Shared overlays and dialogs
 
     uiState.readerArticle?.let { article ->
-        SkinkFullScreenScaffold(
-            title = article.title,
-            onBack = { readAloud.stop(); tabManager.closeReaderMode() },
-            actions = {
-                TextButton(
-                    onClick = {
-                        if (isSpeaking) readAloud.stop()
-                        else readAloud.speak(article.paragraphs.joinToString(" "))
-                    },
-                    modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
-                ) { Text(if (isSpeaking) "Stop" else "Read aloud") }
+        ReaderModeOverlay(
+            article = article,
+            sourceUrl = activeTab?.url.orEmpty(),
+            isSpeaking = isSpeaking,
+            onToggleReadAloud = {
+                if (isSpeaking) readAloud.stop()
+                else readAloud.speak(article.paragraphs.joinToString(" "))
+            },
+            onStopReadAloud = { readAloud.stop() },
+            onTranslate = { tabManager.translateCurrentPage() },
+            onSavePdf = {
+                val pdf = File(context.cacheDir, "page_${System.currentTimeMillis()}.pdf")
+                tabManager.saveCurrentPageAsPdf(pdf)
+            },
+            onPrint = {
+                context.getSystemService(PrintManager::class.java)?.let { tabManager.printCurrentPage(it) }
+            },
+            onClose = {
+                readAloud.stop()
+                tabManager.closeReaderMode()
             }
-        ) { pad ->
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(pad)
-                    .verticalScroll(rememberScrollState())
-                    .padding(SkinkSpacing.lg),
-                verticalArrangement = Arrangement.spacedBy(SkinkSpacing.md)
-            ) {
-                article.paragraphs.forEach { p -> Text(p, style = MaterialTheme.typography.bodyLarge) }
-            }
-        }
+        )
     }
 
     extState.pendingPrompt?.let { prompt -> ExtensionInstallDialog(prompt) }
@@ -1683,73 +1716,26 @@ fun BrowserScreen(
     }
 
     if (showReadingList) {
-        ModalBottomSheet(onDismissRequest = { showReadingList = false }) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(bottom = SkinkSpacing.xl)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.sm),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Reading list", style = MaterialTheme.typography.titleMedium)
-                    Row {
-                        TextButton(onClick = {
-                            tabManager.addToReadingList(saveOffline = true)
-                            showReadingList = false
-                        }) { Text("Save offline") }
-                        TextButton(onClick = {
-                            tabManager.addToReadingList()
-                            showReadingList = false
-                        }) { Text("Add page") }
-                    }
-                }
-                HorizontalDivider(color = SkinkThemeTokens.semantic.divider)
-                if (uiState.readingList.isEmpty()) {
-                    Box(modifier = Modifier.fillMaxWidth().height(SkinkSizes.emptyStateMinHeight)) {
-                        SkinkStateView(
-                            kind = UiStateKind.EMPTY,
-                            title = "No saved pages yet",
-                            message = "Add the current page to read it later or save it offline."
-                        )
-                    }
-                } else {
-                    uiState.readingList.forEach { item ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .sizeIn(minHeight = SkinkSpacing.touchTargetMin)
-                                .clickable {
-                                    tabManager.loadInput(item.url)
-                                    showReadingList = false
-                                    openInBrowser()
-                                }
-                                .padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.sm),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(item.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(
-                                    if (item.offlineFileName != null) "Saved offline · ${item.url}" else item.url,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = SkinkThemeTokens.semantic.mutedText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            SkinkTouchIconButton(
-                                icon = Icons.Rounded.Close,
-                                contentDescription = "Remove ${item.title}",
-                                onClick = { tabManager.removeFromReadingList(item.url) }
-                            )
-                        }
-                    }
-                }
+        ReadingListOverlay(
+            items = uiState.readingList,
+            onDismiss = { showReadingList = false },
+            onAddCurrentPage = {
+                tabManager.addToReadingList()
+                showReadingList = false
+            },
+            onSaveCurrentOffline = {
+                tabManager.addToReadingList(saveOffline = true)
+                showReadingList = false
+            },
+            onOpenItem = { item ->
+                tabManager.loadInput(item.url)
+                showReadingList = false
+                openInBrowser()
+            },
+            onRemoveItem = { item ->
+                tabManager.removeFromReadingList(item.url)
             }
-        }
+        )
     }
 
     if (showPasswords) {

@@ -1,9 +1,14 @@
 package org.skink.browser.downloads
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import okhttp3.OkHttpClient
@@ -20,7 +25,7 @@ import javax.crypto.spec.SecretKeySpec
  * Multi-threaded HLS/M3U8 downloader with AES-128-CBC decryption, resume, and
  * lossless LGPL FFmpeg remuxing (with direct TS concatenation fallback).
  */
-class HlsDownloader(private val http: OkHttpClient = OkHttpClient()) {
+class HlsDownloader(private val http: OkHttpClient) {
     private val keyCache = ConcurrentHashMap<String, ByteArray>()
     private val paused = AtomicBoolean(false)
     private val canceled = AtomicBoolean(false)
@@ -57,13 +62,30 @@ class HlsDownloader(private val http: OkHttpClient = OkHttpClient()) {
             val bytesDone = AtomicLong(0L)
             val completedCount = AtomicLong(0L)
 
+            // EXT-X-MAP init segments (fMP4) are fetched once per distinct URI.
+            val initByUri = segments.map { it.initSegmentUri }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .mapIndexed { index, uri ->
+                    val initFile = File(stagingDir, "init_%04d.mp4".format(index))
+                    if (!initFile.exists() || initFile.length() == 0L) {
+                        initFile.writeBytes(fetchBytes(uri, headers))
+                    }
+                    uri to initFile
+                }
+                .toMap()
+
             val chunkFiles = segments.map { seg ->
                 async(Dispatchers.IO) {
                     sem.withPermit {
                         while (paused.get() && !canceled.get()) {
-                            Thread.sleep(150)
+                            if (!currentCoroutineContext().isActive) {
+                                throw CancellationException("HLS download cancelled")
+                            }
+                            delay(150)
                         }
                         if (canceled.get()) error("Canceled")
+                        currentCoroutineContext().ensureActive()
 
                         val chunkFile = File(stagingDir, "seg_%06d.ts".format(seg.index))
                         if (!chunkFile.exists() || chunkFile.length() == 0L) {
@@ -82,11 +104,23 @@ class HlsDownloader(private val http: OkHttpClient = OkHttpClient()) {
                 }
             }.awaitAll()
 
+            // Media segments in playlist order, with any init segment placed before the
+            // first segment that uses it (a new init may appear after a discontinuity).
+            val orderedChunks = mutableListOf<File>()
+            var currentInit = ""
+            segments.forEachIndexed { index, segment ->
+                if (segment.initSegmentUri.isNotBlank() && segment.initSegmentUri != currentInit) {
+                    initByUri[segment.initSegmentUri]?.let { orderedChunks.add(it) }
+                    currentInit = segment.initSegmentUri
+                }
+                orderedChunks.add(chunkFiles[index])
+            }
+
             val concatFile = File(stagingDir, "concat.txt")
             concatFile.writeText(
                 buildString {
                     appendLine("ffconcat version 1.0")
-                    chunkFiles.forEach { appendLine("file '${it.name}'") }
+                    orderedChunks.forEach { appendLine("file '${it.name}'") }
                 }
             )
 
@@ -99,7 +133,7 @@ class HlsDownloader(private val http: OkHttpClient = OkHttpClient()) {
             if (remuxCode != 0 || !targetFile.exists() || targetFile.length() == 0L) {
                 // Direct binary concatenation fallback (standard for MPEG-TS)
                 targetFile.outputStream().use { out ->
-                    chunkFiles.forEach { chunk ->
+                    orderedChunks.forEach { chunk ->
                         chunk.inputStream().use { it.copyTo(out) }
                     }
                 }

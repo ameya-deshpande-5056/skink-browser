@@ -22,12 +22,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.zIndex
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -85,12 +89,17 @@ import org.skink.browser.browser.BrowserUiState
 import org.skink.browser.browser.TabUiState
 import org.skink.browser.data.SavedTab
 import org.skink.browser.ui.adaptive.SkinkWindowInfo
+import org.skink.browser.ui.components.ChromeTabShape
 import org.skink.browser.ui.components.SkinkMonogram
 import org.skink.browser.ui.components.SkinkStateView
 import org.skink.browser.ui.components.SkinkStatusBadge
 import org.skink.browser.ui.components.SkinkTouchIconButton
 import org.skink.browser.ui.components.UiStateKind
 import org.skink.browser.ui.components.hostOf
+import org.skink.browser.ui.theme.ChromeThemeTokens
+import org.skink.browser.ui.theme.DarkChromeColors
+import org.skink.browser.ui.theme.LightChromeColors
+import org.skink.browser.ui.theme.PrivateChromeColors
 import org.skink.browser.ui.theme.SkinkGroupColors
 import org.skink.browser.ui.theme.SkinkShapes
 import org.skink.browser.ui.theme.SkinkSizes
@@ -150,20 +159,29 @@ fun TabSwitcherScreen(
             .sortedWith(compareByDescending<TabUiState> { it.pinned })
     }
 
+    val baseChrome = ChromeThemeTokens.colors
+    val modeChrome = when {
+        showPrivate -> PrivateChromeColors
+        baseChrome.isPrivate -> if (uiState.settings.darkMode == org.skink.browser.data.DarkModeOption.LIGHT) LightChromeColors else DarkChromeColors
+        else -> baseChrome
+    }
+
     Surface(
         modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background
+        color = modeChrome.tabStrip
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .systemBarsPadding()
+                .statusBarsPadding()
+                .navigationBarsPadding()
                 .imePadding()
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(SkinkSpacing.toolbarHeight)
+                    .background(modeChrome.toolbar)
                     .padding(horizontal = SkinkSpacing.xs),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -885,109 +903,197 @@ fun BrowserTabStrip(
     onNewTab: () -> Unit,
     onOpenSwitcher: () -> Unit
 ) {
+    val chrome = ChromeThemeTokens.colors
+    val activeIndex = tabs.indexOfFirst { it.id == activeTabId }
+    val tabShape = remember { ChromeTabShape(cornerRadius = 10.dp) }
+
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surfaceContainerLow
+        color = chrome.tabStrip
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().height(SkinkSizes.tabStripHeight),
-            verticalAlignment = Alignment.CenterVertically
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(40.dp)
+                .padding(top = 6.dp, start = 8.dp, end = 8.dp),
+            verticalAlignment = Alignment.Bottom
         ) {
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .horizontalScroll(rememberScrollState())
-                    .padding(start = SkinkSpacing.xs),
-                verticalAlignment = Alignment.CenterVertically
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.Bottom
             ) {
-                tabs.forEach { tab ->
-                    val active = tab.id == activeTabId
-                    val interactionSource = remember(tab.id) { MutableInteractionSource() }
-                    val hovered by interactionSource.collectIsHoveredAsState()
-                    Box(
-                        modifier = Modifier
-                            .height(SkinkSizes.tabItemHeight)
-                            .widthIn(min = SkinkSizes.tabItemMinWidth, max = SkinkSizes.tabItemMaxWidth)
-                            .clip(SkinkShapes.small)
-                            .background(
-                                when {
-                                    active -> MaterialTheme.colorScheme.surfaceContainerHighest
-                                    hovered -> MaterialTheme.colorScheme.surfaceContainerHigh
-                                    else -> Color.Transparent
-                                }
-                            )
-                            .combinedClickable(
-                                interactionSource = interactionSource,
-                                onClick = { onSelectTab(tab.id) },
-                                onLongClick = { onOpenSwitcher() }
-                            )
-                            .semantics {
-                                selected = active
-                                contentDescription = "${tab.title.ifBlank { "Tab" }}${if (active) ", active" else ""}"
-                            }
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxSize().padding(start = SkinkSpacing.sm),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(SkinkSizes.tabFaviconSize)
-                                    .clip(SkinkShapes.extraSmall)
-                                    .background(if (tab.isPrivate) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    monogramForTab(tab),
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                            }
-                            Spacer(Modifier.width(SkinkSpacing.sm))
-                            Text(
-                                text = tab.title.ifBlank { "New tab" },
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .size(SkinkSpacing.touchTargetMin)
-                                    .clickable { onCloseTab(tab.id) }
-                                    .semantics { contentDescription = "Close ${tab.title}" },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    if (tab.pinned) Icons.Rounded.Bookmark else Icons.Rounded.Close,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(SkinkSizes.iconXs),
-                                    tint = if (tab.pinned) MaterialTheme.colorScheme.primary else SkinkThemeTokens.semantic.mutedText
-                                )
-                            }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy((-18).dp),
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    tabs.forEachIndexed { index, tab ->
+                        val active = tab.id == activeTabId
+                        val interactionSource = remember(tab.id) { MutableInteractionSource() }
+                        val hovered by interactionSource.collectIsHoveredAsState()
+                        val showLeftDivider = !active && index > 0 && index - 1 != activeIndex
+                        val groupColor = tab.groupName?.takeIf { it.isNotBlank() }?.let {
+                            SkinkGroupColors.colorOf(tab.groupColor ?: org.skink.browser.data.TabGroupColor.BLUE)
                         }
-                        if (active) {
-                            Box(
+
+                        Box(
+                            modifier = Modifier
+                                .zIndex(if (active) 1f else 0f)
+                                .height(34.dp)
+                                .widthIn(min = 96.dp, max = 240.dp)
+                                .then(
+                                    if (active) {
+                                        Modifier.background(chrome.activeTab, tabShape)
+                                    } else if (hovered) {
+                                        Modifier
+                                            .padding(horizontal = 4.dp)
+                                            .clip(RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp))
+                                            .background(chrome.tabHoverBg)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .clip(tabShape)
+                                .combinedClickable(
+                                    interactionSource = interactionSource,
+                                    onClick = { onSelectTab(tab.id) },
+                                    onLongClick = { onOpenSwitcher() }
+                                )
+                                .semantics {
+                                    selected = active
+                                    contentDescription = "${tab.title.ifBlank { "Tab" }}${if (active) ", active" else ""}"
+                                }
+                        ) {
+                            if (showLeftDivider) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterStart)
+                                        .padding(start = 18.dp)
+                                        .width(1.dp)
+                                        .height(16.dp)
+                                        .background(chrome.tabDivider)
+                                )
+                            }
+                            Row(
                                 modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .fillMaxWidth()
-                                    .height(SkinkSizes.activeBorder)
-                                    .background(MaterialTheme.colorScheme.primary)
-                            )
+                                    .fillMaxSize()
+                                    .padding(start = 18.dp, end = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (groupColor != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(groupColor)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(
+                                                if (tab.isPrivate) chrome.omniboxFocusRing.copy(alpha = 0.22f)
+                                                else chrome.tabDivider.copy(alpha = 0.45f)
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (tab.isPrivate) {
+                                            Icon(
+                                                Icons.Rounded.VisibilityOff,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(11.dp),
+                                                tint = chrome.omniboxFocusRing
+                                            )
+                                        } else {
+                                            Text(
+                                                monogramForTab(tab),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = chrome.primaryText
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.width(6.dp))
+                                }
+                                Text(
+                                    text = tab.title.ifBlank { "New tab" },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (active) chrome.primaryText else chrome.secondaryText,
+                                    fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .clip(CircleShape)
+                                        .clickable { onCloseTab(tab.id) }
+                                        .semantics { contentDescription = "Close ${tab.title}" },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        if (tab.pinned) Icons.Rounded.Bookmark else Icons.Rounded.Close,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp),
+                                        tint = if (tab.pinned) chrome.omniboxFocusRing else chrome.iconTint
+                                    )
+                                }
+                            }
+                            if (groupColor != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .padding(horizontal = 20.dp)
+                                        .fillMaxWidth()
+                                        .height(2.dp)
+                                        .clip(CircleShape)
+                                        .background(groupColor)
+                                )
+                            }
                         }
                     }
                 }
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .padding(bottom = 3.dp)
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(chrome.newTabButtonBg)
+                        .clickable(onClick = onNewTab)
+                        .semantics {
+                            contentDescription = if (isPrivate) "New private tab" else "New tab"
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = chrome.iconTint
+                    )
+                }
             }
-            SkinkTouchIconButton(
-                icon = Icons.Rounded.Add,
-                contentDescription = if (isPrivate) "New private tab" else "New tab",
-                onClick = onNewTab
-            )
-            SkinkTouchIconButton(
-                icon = Icons.Rounded.MoreVert,
-                contentDescription = "All tabs, ${tabs.size} open",
-                onClick = onOpenSwitcher
-            )
+            Box(
+                modifier = Modifier
+                    .padding(start = 4.dp, bottom = 3.dp)
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onOpenSwitcher)
+                    .semantics { contentDescription = "All tabs, ${tabs.size} open" },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                    tint = chrome.iconTint
+                )
+            }
         }
     }
 }

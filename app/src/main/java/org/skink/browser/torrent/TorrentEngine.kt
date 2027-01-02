@@ -14,12 +14,17 @@ import org.libtorrent4j.Priority
 import org.libtorrent4j.SessionManager
 import org.libtorrent4j.SessionParams
 import org.libtorrent4j.SettingsPack
+import org.libtorrent4j.Sha1Hash
 import org.libtorrent4j.TorrentHandle
 import org.libtorrent4j.TorrentInfo
 import org.libtorrent4j.swig.settings_pack
 import org.skink.browser.downloads.DownloadStatus
+import org.skink.browser.downloads.DownloadStore
+import org.skink.browser.downloads.SavedTorrentFile
+import org.skink.browser.downloads.SavedTorrentRecord
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 data class TorrentPolicySettings(
     val askBeforeAdding: Boolean = true,
@@ -126,7 +131,8 @@ data class TorrentItemState(
  */
 class TorrentEngine(
     private val defaultSaveDir: File,
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    private val store: DownloadStore? = null
 ) {
     private var session: SessionManager? = null
     private var pollJob: Job? = null
@@ -137,6 +143,22 @@ class TorrentEngine(
 
     @Volatile var policy: TorrentPolicySettings = TorrentPolicySettings()
     @Volatile var isNetworkMetered: Boolean = false
+
+    /** Snapshot last written to the store, so unchanged polls do not touch disk. */
+    private var lastPersisted: List<SavedTorrentRecord>? = null
+    private val persistLock = Any()
+    /** Restored handles whose saved file priorities still have to be applied to libtorrent. */
+    private val restoredFromDisk: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /** Torrents whose seeding was paused only because the network is metered. */
+    private val meteredPausedSeeding: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    init {
+        val saved = store?.loadTorrents().orEmpty()
+        if (saved.isNotEmpty()) {
+            _torrents.value = saved.map { it.toItemState() }
+            lastPersisted = saved
+        }
+    }
 
     @Synchronized
     private fun ensureSessionRunning(): SessionManager {
@@ -154,8 +176,85 @@ class TorrentEngine(
         val mgr = SessionManager()
         mgr.start(SessionParams(sp))
         session = mgr
+        // Torrents restored from disk were listed before a session existed. Add them now.
+        _torrents.value.forEach { item -> runCatching { restoreHandleLocked(mgr, item) } }
         startPolling()
         return mgr
+    }
+
+    /**
+     * Stores .torrent metadata for restart restore. Private-tab torrents must not
+     * leave metadata in app storage, so they are skipped.
+     */
+    internal fun saveTorrentMetadataIfAllowed(id: String, isPrivateTab: Boolean, bytes: ByteArray) {
+        if (isPrivateTab) return
+        store?.saveTorrentMetadata(id, bytes)
+    }
+
+    /**
+     * Re-adds persisted torrents to a new libtorrent session. Call once at application start.
+     * Restored torrents are loaded into [torrents] synchronously by the constructor; this
+     * function resumes them on a background thread.
+     */
+    fun restoreSavedTorrents() {
+        if (store == null || _torrents.value.isEmpty()) return
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                synchronized(this@TorrentEngine) { ensureSessionRunning() }
+            }.onFailure {
+                // Do not lose the saved list when the session cannot start; let the user retry.
+                _torrents.update { list ->
+                    list.map { if (it.status.isActive) it.copy(status = DownloadStatus.PAUSED) else it }
+                }
+                persist()
+            }
+        }
+    }
+
+    private fun restoreHandleLocked(mgr: SessionManager, item: TorrentItemState) {
+        if (handles.containsKey(item.id)) return
+        val saveDir = item.saveDir.takeIf { it.isNotBlank() }?.let { File(it) } ?: defaultSaveDir
+        saveDir.mkdirs()
+        val useSequential = item.sequential || item.streaming
+        val flags = if (useSequential) org.libtorrent4j.TorrentFlags.SEQUENTIAL_DOWNLOAD
+        else org.libtorrent4j.swig.torrent_flags_t()
+        var handle: TorrentHandle? = null
+        val metadata = store?.loadTorrentMetadata(item.id)
+        if (metadata != null && metadata.isNotEmpty()) {
+            val info = TorrentInfo(metadata)
+            val files = info.files()
+            require(TorrentPathValidator.isSafeEntryPath(info.name())) { "Unsafe torrent name: ${info.name()}" }
+            for (i in 0 until files.numFiles()) {
+                val path = files.filePath(i)
+                require(TorrentPathValidator.isSafeEntryPath(path)) { "Unsafe path in torrent: $path" }
+            }
+            val priorities = Array(files.numFiles()) { idx ->
+                item.files.firstOrNull { it.index == idx }?.priority?.toLibtorrent() ?: Priority.DEFAULT
+            }
+            mgr.download(info, saveDir, null, priorities, null, flags)
+            handle = mgr.find(info.infoHash())
+        } else if (item.magnetUri.startsWith("magnet:?", ignoreCase = true)) {
+            mgr.download(item.magnetUri, saveDir, flags)
+            handle = item.infoHash.takeIf { it.isNotBlank() }
+                ?.let { hash -> runCatching { Sha1Hash.parseHex(hash) }.getOrNull() }
+                ?.let { h -> mgr.find(h) }
+        }
+        if (handle == null) return
+        handles[item.id] = handle
+        restoredFromDisk.add(item.id)
+        if (useSequential) {
+            runCatching { handle.setFlags(org.libtorrent4j.TorrentFlags.SEQUENTIAL_DOWNLOAD) }
+        }
+        if (item.streaming && item.files.isNotEmpty()) {
+            runCatching { handle.filePriority(0, Priority.TOP_PRIORITY) }
+        }
+        if (item.downloadLimitBps > 0) runCatching { handle.setDownloadLimit(item.downloadLimitBps) }
+        if (item.uploadLimitBps > 0) runCatching { handle.setUploadLimit(item.uploadLimitBps) }
+        if (item.status.isActive) {
+            runCatching { handle.resume() }
+        } else {
+            runCatching { handle.pause() }
+        }
     }
 
     @Synchronized
@@ -170,14 +269,20 @@ class TorrentEngine(
         }
     }
 
-    fun listTorrentFiles(torrentFile: File): Result<List<TorrentFileEntry>> = runCatching {
-        val info = TorrentInfo(torrentFile)
+    fun listTorrentFiles(torrentFile: File): Result<List<TorrentFileEntry>> =
+        runCatching { listTorrentFilesFromBytes(torrentFile.readBytes()) }
+
+    fun listTorrentFiles(torrentBytes: ByteArray): Result<List<TorrentFileEntry>> =
+        runCatching { listTorrentFilesFromBytes(torrentBytes) }
+
+    private fun listTorrentFilesFromBytes(torrentBytes: ByteArray): List<TorrentFileEntry> {
+        val info = TorrentInfo(torrentBytes)
         val files = info.files()
         require(TorrentPathValidator.isSafeEntryPath(info.name())) { "Unsafe torrent name: ${info.name()}" }
         for (i in 0 until files.numFiles()) {
             require(TorrentPathValidator.isSafeEntryPath(files.filePath(i))) { "Unsafe path in torrent: ${files.filePath(i)}" }
         }
-        (0 until files.numFiles()).map { idx ->
+        return (0 until files.numFiles()).map { idx ->
             TorrentFileEntry(idx, files.filePath(idx), files.fileSize(idx), selected = true)
         }
     }
@@ -191,7 +296,37 @@ class TorrentEngine(
         isPrivateTab: Boolean = false,
         selectedIndices: Set<Int>? = null
     ): Result<String> = runCatching {
-        val info = TorrentInfo(torrentFile)
+        addTorrentFileFromBytes(
+            torrentFile.readBytes(), saveDir, sequential, streaming,
+            moveCompletedToDir, isPrivateTab, selectedIndices
+        )
+    }
+
+    fun addTorrentFile(
+        torrentBytes: ByteArray,
+        saveDir: File = defaultSaveDir,
+        sequential: Boolean = false,
+        streaming: Boolean = false,
+        moveCompletedToDir: String = "",
+        isPrivateTab: Boolean = false,
+        selectedIndices: Set<Int>? = null
+    ): Result<String> = runCatching {
+        addTorrentFileFromBytes(
+            torrentBytes, saveDir, sequential, streaming,
+            moveCompletedToDir, isPrivateTab, selectedIndices
+        )
+    }
+
+    private fun addTorrentFileFromBytes(
+        torrentBytes: ByteArray,
+        saveDir: File,
+        sequential: Boolean,
+        streaming: Boolean,
+        moveCompletedToDir: String,
+        isPrivateTab: Boolean,
+        selectedIndices: Set<Int>?
+    ): String {
+        val info = TorrentInfo(torrentBytes)
         val files = info.files()
         require(TorrentPathValidator.isSafeEntryPath(info.name())) { "Unsafe torrent name: ${info.name()}" }
         for (i in 0 until files.numFiles()) {
@@ -216,6 +351,7 @@ class TorrentEngine(
                 runCatching { handle.filePriority(0, org.libtorrent4j.Priority.TOP_PRIORITY) }
             }
         }
+        saveTorrentMetadataIfAllowed(id, isPrivateTab, torrentBytes)
         val entryList = (0 until files.numFiles()).map { idx ->
             val selected = selectedIndices == null || idx in selectedIndices
             TorrentFileEntry(
@@ -242,7 +378,8 @@ class TorrentEngine(
                 )
             ) + it
         }
-        id
+        persist()
+        return id
     }
 
     fun addMagnet(
@@ -274,6 +411,7 @@ class TorrentEngine(
                 )
             ) + it
         }
+        persist()
         scope.launch(Dispatchers.IO) {
             runCatching {
                 val raw = mgr.fetchMagnet(magnetUri, 60, saveDir)
@@ -300,6 +438,7 @@ class TorrentEngine(
                         }
                     }
                 }
+                saveTorrentMetadataIfAllowed(id, isPrivateTab, raw)
                 val entryList = (0 until files.numFiles()).map { idx ->
                     TorrentFileEntry(idx, files.filePath(idx), files.fileSize(idx), selected = true)
                 }
@@ -318,6 +457,7 @@ class TorrentEngine(
                         )
                     }
                 }
+                persist()
             }.onFailure { err ->
                 _torrents.update { list ->
                     list.map { item ->
@@ -327,20 +467,31 @@ class TorrentEngine(
                         )
                     }
                 }
+                persist()
             }
         }
         id
     }
 
+    @Synchronized
     fun pause(id: String) {
+        meteredPausedSeeding.remove(id)
         handles[id]?.pause()
         _torrents.update { list -> list.map { if (it.id == id) it.copy(status = DownloadStatus.PAUSED) else it } }
+        persist()
     }
 
+    @Synchronized
     fun resume(id: String) {
-        ensureSessionRunning()
+        meteredPausedSeeding.remove(id)
+        val mgr = ensureSessionRunning()
+        val item = _torrents.value.firstOrNull { it.id == id }
+        if (handles[id] == null && item != null) {
+            runCatching { restoreHandleLocked(mgr, item) }
+        }
         handles[id]?.resume()
         _torrents.update { list -> list.map { if (it.id == id) it.copy(status = DownloadStatus.DOWNLOADING) else it } }
+        persist()
     }
 
     fun recheck(id: String) {
@@ -361,6 +512,7 @@ class TorrentEngine(
                 if (it.id == id) it.copy(downloadLimitBps = down, uploadLimitBps = up) else it
             }
         }
+        persist()
     }
 
     fun moveTorrent(id: String, targetDir: File): Result<Unit> {
@@ -379,6 +531,7 @@ class TorrentEngine(
                 }
             }
         }
+        persist()
         return result
     }
 
@@ -398,6 +551,7 @@ class TorrentEngine(
                 if (it.id != id) it else it.copy(streaming = enabled)
             }
         }
+        persist()
     }
 
     fun setFilePriority(id: String, fileIndex: Int, priority: TorrentFilePriority) {
@@ -419,37 +573,100 @@ class TorrentEngine(
                 )
             }
         }
+        persist()
     }
 
+    @Synchronized
     fun remove(id: String, deleteFiles: Boolean = false) {
         val h = handles.remove(id)
+        restoredFromDisk.remove(id)
+        meteredPausedSeeding.remove(id)
         if (h != null) {
             session?.remove(h)
         }
         val item = _torrents.value.firstOrNull { it.id == id }
         if (deleteFiles && item != null) {
-            File(item.saveDir, item.name).deleteRecursively()
+            // Only delete a path that stays inside the torrent's own save folder.
+            TorrentPathValidator.safeTargetInside(File(item.saveDir), item.name)?.deleteRecursively()
         }
+        if (item?.isPrivateTab != true) store?.deleteTorrentMetadata(id)
         _torrents.update { list -> list.filterNot { it.id == id } }
+        persist()
         stopSessionIfIdle()
     }
 
+    @Synchronized
     fun updateNetworkMetered(metered: Boolean) {
         isNetworkMetered = metered
-        if (metered && policy.uploadOnlyOnUnmetered) {
-            _torrents.value.filter { it.status == DownloadStatus.COMPLETED || it.ratio >= 1.0f }.forEach {
-                handles[it.id]?.pause()
-            }
+        if (metered) {
+            if (policy.uploadOnlyOnUnmetered) pauseSeedingForMetered()
+        } else {
+            resumeSeedingAfterMetered()
         }
     }
 
+    @Synchronized
     fun updatePolicy(newPolicy: TorrentPolicySettings) {
         policy = newPolicy
-        if (isNetworkMetered && newPolicy.uploadOnlyOnUnmetered) {
-            _torrents.value.filter { it.status == DownloadStatus.COMPLETED || it.ratio >= newPolicy.stopSeedingAtRatio }.forEach {
-                handles[it.id]?.pause()
-            }
+        if (!newPolicy.uploadOnlyOnUnmetered) {
+            resumeSeedingAfterMetered()
+        } else if (isNetworkMetered) {
+            pauseSeedingForMetered()
+        } else {
+            resumeSeedingAfterMetered()
         }
+    }
+
+    private fun qualifiesForMeteredPause(item: TorrentItemState): Boolean {
+        if (item.status == DownloadStatus.PAUSED || item.status == DownloadStatus.FAILED ||
+            item.status == DownloadStatus.CANCELED
+        ) return false
+        val finishedOrSeeding = item.status == DownloadStatus.COMPLETED || item.seeding ||
+            item.ratio >= policy.stopSeedingAtRatio
+        // Torrents already stopped by the ratio limit are not paused by the metered rule.
+        return finishedOrSeeding && item.ratio < policy.stopSeedingAtRatio
+    }
+
+    @Synchronized
+    private fun pauseSeedingForMetered() {
+        _torrents.value.filter { qualifiesForMeteredPause(it) }.forEach { item ->
+            handles[item.id]?.let { handle -> runCatching { handle.pause() } }
+            meteredPausedSeeding.add(item.id)
+        }
+    }
+
+    @Synchronized
+    private fun resumeSeedingAfterMetered() {
+        if (meteredPausedSeeding.isEmpty()) return
+        val ids = meteredPausedSeeding.toList()
+        meteredPausedSeeding.clear()
+        val itemsById = _torrents.value.associateBy { it.id }
+        ids.forEach { id ->
+            val item = itemsById[id] ?: return@forEach
+            // Skip torrents the user paused, removed, or that reached the seeding ratio meanwhile.
+            if (item.status == DownloadStatus.PAUSED || item.status == DownloadStatus.FAILED ||
+                item.status == DownloadStatus.CANCELED || item.ratio >= policy.stopSeedingAtRatio
+            ) return@forEach
+            handles[id]?.let { handle -> runCatching { handle.resume() } }
+        }
+    }
+
+    internal fun meteredPausedTorrentIds(): Set<String> = meteredPausedSeeding.toSet()
+
+    /** Stops seeding at the ratio limit or on a metered network. Serialized with [pause]. */
+    @Synchronized
+    private fun handleFinishedSeeding(itemId: String, handle: TorrentHandle, ratio: Float) {
+        if (ratio >= policy.stopSeedingAtRatio) {
+            runCatching { handle.pause() }
+            return
+        }
+        if (!isNetworkMetered || !policy.uploadOnlyOnUnmetered) return
+        val current = _torrents.value.firstOrNull { it.id == itemId } ?: return
+        if (current.status == DownloadStatus.PAUSED || current.status == DownloadStatus.FAILED ||
+            current.status == DownloadStatus.CANCELED
+        ) return
+        runCatching { handle.pause() }
+        meteredPausedSeeding.add(itemId)
     }
 
     private fun startPolling() {
@@ -458,15 +675,27 @@ class TorrentEngine(
             while (isActive && session != null) {
                 _torrents.update { list ->
                     list.map { item ->
-                        val h = handles[item.id] ?: return@map item
+                        val h = handles[item.id] ?: findHandleForRestored(item) ?: return@map item
+                        if (item.id in restoredFromDisk) {
+                            val metadataReady = runCatching { h.torrentFile() }.getOrNull() != null
+                            if (metadataReady) {
+                                item.files.forEach { file ->
+                                    if (file.priority != TorrentFilePriority.NORMAL) {
+                                        runCatching { h.filePriority(file.index, file.priority.toLibtorrent()) }
+                                    }
+                                }
+                                if (item.streaming && item.files.isNotEmpty()) {
+                                    runCatching { h.filePriority(0, Priority.TOP_PRIORITY) }
+                                }
+                                restoredFromDisk.remove(item.id)
+                            }
+                        }
                         val st = h.status()
                         val dl = st.totalDone()
                         val ul = st.totalUpload()
                         val ratio = if (dl > 0) ul.toFloat() / dl.toFloat() else 0f
                         val isFinished = st.isFinished || st.isSeeding
-                        if (isFinished && (ratio >= policy.stopSeedingAtRatio || (isNetworkMetered && policy.uploadOnlyOnUnmetered))) {
-                            h.pause()
-                        }
+                        if (isFinished) handleFinishedSeeding(item.id, h, ratio)
                         val currentTracker = runCatching { st.currentTracker() }.getOrNull().orEmpty()
                         val trackers = runCatching {
                             h.trackers().map { entry ->
@@ -553,8 +782,92 @@ class TorrentEngine(
                         )
                     }
                 }
+                persist()
                 delay(1000)
             }
+        }
+    }
+
+    /** A restored magnet torrent has a handle only after libtorrent parses the info hash. */
+    private fun findHandleForRestored(item: TorrentItemState): TorrentHandle? {
+        if (item.infoHash.isBlank()) return null
+        val hash = runCatching { Sha1Hash.parseHex(item.infoHash) }.getOrNull() ?: return null
+        val found = runCatching { session?.find(hash) }.getOrNull() ?: return null
+        handles[item.id] = found
+        restoredFromDisk.add(item.id)
+        if (item.downloadLimitBps > 0) runCatching { found.setDownloadLimit(item.downloadLimitBps) }
+        if (item.uploadLimitBps > 0) runCatching { found.setUploadLimit(item.uploadLimitBps) }
+        return found
+    }
+
+    private fun SavedTorrentRecord.toItemState(): TorrentItemState = TorrentItemState(
+        id = id,
+        infoHash = infoHash,
+        name = name.ifBlank { "Torrent" },
+        saveDir = saveDir.ifBlank { defaultSaveDir.absolutePath },
+        totalBytes = totalBytes,
+        sequential = sequential,
+        streaming = streaming,
+        moveCompletedToDir = moveCompletedToDir,
+        movedOnComplete = movedOnComplete,
+        isPrivateTab = false,
+        status = runCatching { DownloadStatus.valueOf(status) }
+            .getOrDefault(DownloadStatus.PAUSED)
+            .let { if (it == DownloadStatus.FAILED) DownloadStatus.PAUSED else it },
+        files = files.map { file ->
+            TorrentFileEntry(
+                index = file.index,
+                path = file.path,
+                sizeBytes = file.sizeBytes,
+                selected = file.selected,
+                priority = runCatching { TorrentFilePriority.valueOf(file.priority) }
+                    .getOrDefault(TorrentFilePriority.NORMAL)
+            )
+        },
+        magnetUri = magnetUri,
+        addedAtMs = addedAtMs.takeIf { it > 0 } ?: System.currentTimeMillis(),
+        completedAtMs = completedAtMs,
+        downloadLimitBps = downloadLimitBps,
+        uploadLimitBps = uploadLimitBps
+    )
+
+    private fun snapshotTorrents(): List<SavedTorrentRecord> =
+        _torrents.value.filter { !it.isPrivateTab }.map { item ->
+            SavedTorrentRecord(
+                id = item.id,
+                infoHash = item.infoHash,
+                name = item.name,
+                magnetUri = item.magnetUri,
+                saveDir = item.saveDir,
+                totalBytes = item.totalBytes,
+                sequential = item.sequential,
+                streaming = item.streaming,
+                moveCompletedToDir = item.moveCompletedToDir,
+                movedOnComplete = item.movedOnComplete,
+                status = item.status.name,
+                files = item.files.map { file ->
+                    SavedTorrentFile(
+                        index = file.index,
+                        path = file.path,
+                        sizeBytes = file.sizeBytes,
+                        selected = file.selected,
+                        priority = file.priority.name
+                    )
+                },
+                downloadLimitBps = item.downloadLimitBps,
+                uploadLimitBps = item.uploadLimitBps,
+                addedAtMs = item.addedAtMs,
+                completedAtMs = item.completedAtMs
+            )
+        }
+
+    private fun persist() {
+        val store = store ?: return
+        val snapshot = snapshotTorrents()
+        synchronized(persistLock) {
+            if (snapshot == lastPersisted) return
+            lastPersisted = snapshot
+            runCatching { store.saveTorrents(snapshot) }
         }
     }
 
@@ -562,5 +875,17 @@ class TorrentEngine(
         value <= 0L -> 0L
         value > 100_000_000_000L -> value
         else -> value * 1000L
+    }
+
+    companion object {
+        private val pickedTorrentFile = Regex("picked_\\d+\\.torrent")
+
+        /** Deletes temporary picked .torrent files left by older builds or after a crash. */
+        fun cleanupStalePickedTorrentFiles(cacheDir: File): Int {
+            val files = cacheDir.listFiles() ?: return 0
+            return files.count { file ->
+                file.isFile && pickedTorrentFile.matches(file.name) && file.delete()
+            }
+        }
     }
 }

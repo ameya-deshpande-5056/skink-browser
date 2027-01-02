@@ -1,7 +1,28 @@
 # Skink Browser — Session Progress
 
-**Date:** 2026-12-31  
-**Branch:** `audit/fixes` (based on `main` @ `a87a284`)
+**Date:** 2027-01-01
+**Branch:** `main` (started at `8c34429`)
+
+## Latest pass — second remediation batch (2027-01-01)
+- Fixed DEF-30: a segmented transfer that received HTTP 200 for a `Range` request wrote the body at the wrong offset. The engine now restarts as one connection. Covered by `SegmentedTransferSafetyTest`.
+- Fixed DEF-31: FTP command injection through CR/LF in path or credentials, and PASV data connections that could point to a third-party host. Covered by new `FtpDownloaderTest` cases.
+- Fixed DEF-32: DASH subtitle sidecar names used the manifest representation id as a path. Covered by `DashSidecarIdTest`.
+- Fixed DEF-33: HLS `EXT-X-MAP` init segments were parsed but never fetched. Covered by `HlsInitSegmentTest`.
+- Fixed DEF-34: engines were recreated per activity; they are now process singletons in `SkinkApplication`.
+- Fixed DEF-35: scheduled-download alarms and WorkManager wakes resolve the scheduler from the application after process death.
+- Fixed DEF-36/DEF-37/DEF-43: one OkHttp client per transfer, shared DoH bootstrap client, cancellable HLS pause loop, removed dead sniffing buffer, `pause()` saves the planner before cancelling.
+- Fixed DEF-38: torrent file deletion validates the path inside the save folder. Covered by `TorrentPathValidatorTest`.
+- Fixed DEF-39: reader view extracts real article text (`ReaderExtractor`) instead of a placeholder paragraph. Covered by `ReaderExtractorTest`.
+- Fixed DEF-40/DEF-41/DEF-42: strict `addons.mozilla.org` host check (`HostAllowlistTest`), same-origin helper reuse, invalid custom DoH URL switches the resolver off.
+- Verification: full unit/Robolectric suite, `lintDebug`, `assembleDebug`, and both arm64-v8a and armeabi-v7a release assemblies were rerun after the last source change. See `docs/STATUS.md` for the numbers.
+- Device behaviour of the new code paths (segmented fallback, FTP, HLS init segments, reader view, scheduled wakeups after process death) is still not verified on a phone.
+
+## Previous pass — DoH DNS parsing and verification (2027-01-01)
+- Fixed unsafe parsing of DoH JSON answers that could resolve non-literal answer text via system DNS. A records are now validated as four numeric octets; AAAA records must be numeric IPv6 literals.
+- DoH requests now explicitly query both A and AAAA. Invalid configured endpoints fail closed instead of silently falling back to system DNS.
+- Added three regression checks: strict malformed/hostname answer filtering, local-fixture A+AAAA request/response behavior, and invalid endpoint rejection.
+- Verification: 137 unit/Robolectric tests pass; `lintDebug` passes (0 errors, 43 warnings, 13 hints); `assembleDebug` passes with CMake debug targets for all four configured ABIs. Both arm64 and armeabi-v7a release assemblies passed with R8 and lint vital.
+- Device install attempt on `SW898SDUSOYHCEMV` waited for device-side confirmation and was stopped; device behavior remains unverified.
 
 ## Done this session
 1. Oriented: read docs, build files, manifest, all Kotlin sources, assets, native remuxer, tests, CI.

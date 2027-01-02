@@ -5,26 +5,39 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -32,10 +45,13 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -46,23 +62,22 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import org.skink.browser.data.BookmarkEntry
 import org.skink.browser.data.HistoryEntry
-import org.skink.browser.ui.components.SkinkFullScreenScaffold
 import org.skink.browser.ui.components.SkinkMonogram
-import org.skink.browser.ui.components.SkinkReadableWidth
 import org.skink.browser.ui.components.SkinkStateView
 import org.skink.browser.ui.components.SkinkTouchIconButton
 import org.skink.browser.ui.components.UiStateKind
 import org.skink.browser.ui.components.formatDay
 import org.skink.browser.ui.components.formatTime
 import org.skink.browser.ui.components.hostOf
-import org.skink.browser.ui.theme.SkinkSizes
+import org.skink.browser.ui.theme.ChromeThemeTokens
 import org.skink.browser.ui.theme.SkinkSpacing
-import org.skink.browser.ui.theme.SkinkThemeTokens
 
 private fun copyToClipboard(context: Context, text: String) {
     runCatching {
@@ -93,6 +108,7 @@ fun BookmarksScreen(
     canAddCurrentPage: Boolean = false,
     showBack: Boolean = true
 ) {
+    val chrome = ChromeThemeTokens.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -103,41 +119,79 @@ fun BookmarksScreen(
             it.url.contains(query, true)
     }
 
-    SkinkFullScreenScaffold(
-        title = "Bookmarks",
-        onBack = onBack,
-        showBack = showBack,
+    Scaffold(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding(),
+        containerColor = chrome.omnibox,
         snackbarHost = { SnackbarHost(snackbarHostState) },
-        actions = {
-            if (onAddCurrentPage != null && canAddCurrentPage) {
-                SkinkTouchIconButton(
-                    icon = Icons.Rounded.BookmarkBorder,
-                    contentDescription = "Bookmark current page",
-                    onClick = onAddCurrentPage
-                )
-            }
-        }
-    ) { padding ->
-        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            if (bookmarks.isNotEmpty()) {
-                SkinkReadableWidth {
+        topBar = {
+            Column(modifier = Modifier.fillMaxWidth().background(chrome.toolbar)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (showBack) {
+                        SkinkTouchIconButton(
+                            icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Back",
+                            tint = chrome.iconTint,
+                            onClick = onBack
+                        )
+                    } else {
+                        Spacer(Modifier.width(12.dp))
+                    }
+                    Text(
+                        text = "Bookmarks",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = chrome.primaryText,
+                        modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
+                    )
+                    if (onAddCurrentPage != null && canAddCurrentPage) {
+                        SkinkTouchIconButton(
+                            icon = Icons.Rounded.BookmarkBorder,
+                            contentDescription = "Bookmark current page",
+                            tint = chrome.iconTint,
+                            onClick = onAddCurrentPage
+                        )
+                    }
+                }
+                if (bookmarks.isNotEmpty()) {
                     OutlinedTextField(
                         value = query,
                         onValueChange = { query = it },
-                        placeholder = { Text("Search bookmarks") },
+                        placeholder = { Text("Search bookmarks", color = chrome.secondaryText) },
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = chrome.iconTint, modifier = Modifier.size(18.dp)) },
+                        trailingIcon = if (query.isNotEmpty()) {
+                            {
+                                IconButton(onClick = { query = "" }) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Clear search", tint = chrome.iconTint, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        } else null,
                         singleLine = true,
+                        shape = CircleShape,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.xs)
+                            .padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
                     )
                 }
+                HorizontalDivider(color = chrome.tabDivider.copy(alpha = 0.55f))
             }
+        }
+    ) { padding ->
+        Box(
+            modifier = Modifier.fillMaxSize().padding(padding),
+            contentAlignment = Alignment.TopCenter
+        ) {
             when {
                 bookmarks.isEmpty() -> SkinkStateView(
                     kind = UiStateKind.EMPTY,
                     title = "No bookmarks yet",
                     message = "Bookmark pages to keep them one tap away.",
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.fillMaxSize()
                 )
                 filtered.isEmpty() -> SkinkStateView(
                     kind = UiStateKind.EMPTY,
@@ -145,27 +199,47 @@ fun BookmarksScreen(
                     message = "Try a different title or address.",
                     primaryActionLabel = "Clear search",
                     onPrimaryAction = { query = "" },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.fillMaxSize()
                 )
-                else -> SkinkReadableWidth(modifier = Modifier.weight(1f)) {
-                    LazyColumn(modifier = Modifier.fillMaxSize()) {
-                        items(filtered, key = { it.url }) { bookmark ->
-                            BookmarkRow(
-                                bookmark = bookmark,
-                                onClick = { onOpenUrl(bookmark.url) },
-                                onOpenInNewTab = { onOpenInNewTab(bookmark.url) },
-                                onOpenInPrivateTab = { onOpenInPrivateTab(bookmark.url) },
-                                onCopy = {
-                                    copyToClipboard(context, bookmark.url)
-                                    scope.launch { snackbarHostState.showSnackbar("Link copied") }
-                                },
-                                onShare = { shareText(context, bookmark.url, "Share bookmark") },
-                                onRemove = {
-                                    onRemoveBookmark(bookmark.url)
-                                    scope.launch { snackbarHostState.showSnackbar("Bookmark removed") }
+                else -> LazyColumn(
+                    modifier = Modifier.widthIn(max = 680.dp).fillMaxSize(),
+                    contentPadding = PaddingValues(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    item(key = "bookmarks-card") {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = chrome.activeTab,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(0.5.dp, chrome.tabDivider.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                filtered.forEachIndexed { index, bookmark ->
+                                    BookmarkRow(
+                                        bookmark = bookmark,
+                                        onClick = { onOpenUrl(bookmark.url) },
+                                        onOpenInNewTab = { onOpenInNewTab(bookmark.url) },
+                                        onOpenInPrivateTab = { onOpenInPrivateTab(bookmark.url) },
+                                        onCopy = {
+                                            copyToClipboard(context, bookmark.url)
+                                            scope.launch { snackbarHostState.showSnackbar("Link copied") }
+                                        },
+                                        onShare = { shareText(context, bookmark.url, "Share bookmark") },
+                                        onRemove = {
+                                            onRemoveBookmark(bookmark.url)
+                                            scope.launch { snackbarHostState.showSnackbar("Bookmark removed") }
+                                        }
+                                    )
+                                    if (index < filtered.lastIndex) {
+                                        HorizontalDivider(
+                                            thickness = 1.dp,
+                                            color = chrome.tabDivider.copy(alpha = 0.35f),
+                                            modifier = Modifier.padding(horizontal = 12.dp)
+                                        )
+                                    }
                                 }
-                            )
-                            HorizontalDivider(color = SkinkThemeTokens.semantic.divider)
+                            }
                         }
                     }
                 }
@@ -184,27 +258,29 @@ private fun BookmarkRow(
     onShare: () -> Unit,
     onRemove: () -> Unit
 ) {
+    val chrome = ChromeThemeTokens.colors
     var showMenu by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(start = SkinkSpacing.lg, end = SkinkSpacing.xs, top = SkinkSpacing.sm, bottom = SkinkSpacing.sm),
+            .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         SkinkMonogram(title = bookmark.title, url = bookmark.url)
-        Spacer(Modifier.width(SkinkSpacing.md))
+        Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 bookmark.title.ifBlank { hostOf(bookmark.url) },
                 style = MaterialTheme.typography.titleSmall,
-                maxLines = 2,
+                color = chrome.primaryText,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
                 bookmark.url,
                 style = MaterialTheme.typography.bodySmall,
-                color = SkinkThemeTokens.semantic.mutedText,
+                color = chrome.secondaryText,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -213,6 +289,7 @@ private fun BookmarkRow(
             SkinkTouchIconButton(
                 icon = Icons.Rounded.MoreVert,
                 contentDescription = "Actions for ${bookmark.title}",
+                tint = chrome.iconTint,
                 onClick = { showMenu = true }
             )
             DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
@@ -257,6 +334,7 @@ fun HistoryScreen(
     onClearHistory: () -> Unit,
     showBack: Boolean = true
 ) {
+    val chrome = ChromeThemeTokens.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -269,40 +347,77 @@ fun HistoryScreen(
     }
     val grouped = filtered.groupBy { formatDay(it.visitedAtMs) }
 
-    SkinkFullScreenScaffold(
-        title = "History",
-        onBack = onBack,
-        showBack = showBack,
+    Scaffold(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding(),
+        containerColor = chrome.omnibox,
         snackbarHost = { SnackbarHost(snackbarHostState) },
-        actions = {
-            if (history.isNotEmpty()) {
-                TextButton(
-                    onClick = { showClearConfirm = true },
-                    modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
-                ) { Text("Clear") }
-            }
-        }
-    ) { padding ->
-        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            if (history.isNotEmpty()) {
-                SkinkReadableWidth {
+        topBar = {
+            Column(modifier = Modifier.fillMaxWidth().background(chrome.toolbar)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (showBack) {
+                        SkinkTouchIconButton(
+                            icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Back",
+                            tint = chrome.iconTint,
+                            onClick = onBack
+                        )
+                    } else {
+                        Spacer(Modifier.width(12.dp))
+                    }
+                    Text(
+                        text = "History",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = chrome.primaryText,
+                        modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
+                    )
+                    if (history.isNotEmpty()) {
+                        TextButton(
+                            onClick = { showClearConfirm = true },
+                            modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                        ) { Text("Clear", color = MaterialTheme.colorScheme.error) }
+                    }
+                }
+                if (history.isNotEmpty()) {
                     OutlinedTextField(
                         value = query,
                         onValueChange = { query = it },
-                        placeholder = { Text("Search history") },
+                        placeholder = { Text("Search history", color = chrome.secondaryText) },
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = chrome.iconTint, modifier = Modifier.size(18.dp)) },
+                        trailingIcon = if (query.isNotEmpty()) {
+                            {
+                                IconButton(onClick = { query = "" }) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Clear search", tint = chrome.iconTint, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        } else null,
                         singleLine = true,
+                        shape = CircleShape,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.xs)
+                            .padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
                     )
                 }
+                HorizontalDivider(color = chrome.tabDivider.copy(alpha = 0.55f))
             }
+        }
+    ) { padding ->
+        Box(
+            modifier = Modifier.fillMaxSize().padding(padding),
+            contentAlignment = Alignment.TopCenter
+        ) {
             when {
                 history.isEmpty() -> SkinkStateView(
                     kind = UiStateKind.EMPTY,
                     title = "No history yet",
                     message = "Sites you visit in normal tabs appear here. Private tabs never add history.",
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.fillMaxSize()
                 )
                 filtered.isEmpty() -> SkinkStateView(
                     kind = UiStateKind.EMPTY,
@@ -310,32 +425,52 @@ fun HistoryScreen(
                     message = "Try a different page title or address.",
                     primaryActionLabel = "Clear search",
                     onPrimaryAction = { query = "" },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.fillMaxSize()
                 )
-                else -> SkinkReadableWidth(modifier = Modifier.weight(1f)) {
-                    LazyColumn(modifier = Modifier.fillMaxSize()) {
-                        grouped.forEach { (day, entries) ->
-                            item(key = "day-$day") {
+                else -> LazyColumn(
+                    modifier = Modifier.widthIn(max = 680.dp).fillMaxSize(),
+                    contentPadding = PaddingValues(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    grouped.forEach { (day, entries) ->
+                        item(key = "day-card-$day") {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
                                     day,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.sm)
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = chrome.omniboxFocusRing,
+                                    modifier = Modifier.padding(horizontal = 4.dp)
                                 )
-                            }
-                            items(entries, key = { "${it.url}_${it.visitedAtMs}" }) { entry ->
-                                HistoryRow(
-                                    entry = entry,
-                                    onClick = { onOpenUrl(entry.url) },
-                                    onOpenInNewTab = { onOpenInNewTab(entry.url) },
-                                    onCopy = {
-                                        copyToClipboard(context, entry.url)
-                                        scope.launch { snackbarHostState.showSnackbar("Link copied") }
-                                    },
-                                    onShare = { shareText(context, entry.url, "Share link") },
-                                    onRemove = { onRemoveHistory(entry.url) }
-                                )
-                                HorizontalDivider(color = SkinkThemeTokens.semantic.divider)
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = chrome.activeTab,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(0.5.dp, chrome.tabDivider.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                                ) {
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        entries.forEachIndexed { index, entry ->
+                                            HistoryRow(
+                                                entry = entry,
+                                                onClick = { onOpenUrl(entry.url) },
+                                                onOpenInNewTab = { onOpenInNewTab(entry.url) },
+                                                onCopy = {
+                                                    copyToClipboard(context, entry.url)
+                                                    scope.launch { snackbarHostState.showSnackbar("Link copied") }
+                                                },
+                                                onShare = { shareText(context, entry.url, "Share link") },
+                                                onRemove = { onRemoveHistory(entry.url) }
+                                            )
+                                            if (index < entries.lastIndex) {
+                                                HorizontalDivider(
+                                                    thickness = 1.dp,
+                                                    color = chrome.tabDivider.copy(alpha = 0.35f),
+                                                    modifier = Modifier.padding(horizontal = 12.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -347,8 +482,10 @@ fun HistoryScreen(
     if (showClearConfirm) {
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
-            title = { Text("Clear history?") },
-            text = { Text("This removes all browsing history from Skink. Cookies and site data are not changed.") },
+            shape = RoundedCornerShape(24.dp),
+            containerColor = chrome.activeTab,
+            title = { Text("Clear history?", color = chrome.primaryText) },
+            text = { Text("This removes all browsing history from Skink. Cookies and site data are not changed.", color = chrome.secondaryText) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -356,7 +493,7 @@ fun HistoryScreen(
                         onClearHistory()
                     },
                     modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
-                ) { Text("Clear history") }
+                ) { Text("Clear history", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
                 TextButton(
@@ -377,39 +514,42 @@ private fun HistoryRow(
     onShare: () -> Unit,
     onRemove: () -> Unit
 ) {
+    val chrome = ChromeThemeTokens.colors
     var showMenu by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(start = SkinkSpacing.lg, end = SkinkSpacing.xs, top = SkinkSpacing.sm, bottom = SkinkSpacing.sm),
+            .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             modifier = Modifier
-                .size(SkinkSizes.monogramBox)
-                .background(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.shapes.small),
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(chrome.omnibox),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 Icons.Rounded.History,
                 contentDescription = null,
-                tint = SkinkThemeTokens.semantic.mutedText,
-                modifier = Modifier.size(SkinkSizes.iconSm)
+                tint = chrome.iconTint,
+                modifier = Modifier.size(18.dp)
             )
         }
-        Spacer(Modifier.width(SkinkSpacing.md))
+        Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 entry.title.ifBlank { hostOf(entry.url) },
                 style = MaterialTheme.typography.titleSmall,
-                maxLines = 2,
+                color = chrome.primaryText,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
                 "${formatTime(entry.visitedAtMs)} · ${hostOf(entry.url)}",
-                style = MaterialTheme.typography.bodySmall,
-                color = SkinkThemeTokens.semantic.mutedText,
+                style = MaterialTheme.typography.bodySmall.tabular(),
+                color = chrome.secondaryText,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -418,6 +558,7 @@ private fun HistoryRow(
             SkinkTouchIconButton(
                 icon = Icons.Rounded.MoreVert,
                 contentDescription = "Actions for ${entry.title}",
+                tint = chrome.iconTint,
                 onClick = { showMenu = true }
             )
             DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {

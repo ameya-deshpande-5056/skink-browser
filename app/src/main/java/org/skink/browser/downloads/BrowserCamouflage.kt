@@ -88,12 +88,7 @@ object NetworkSecurity {
     }
 
     fun applyCrossOriginHeaderPolicy(headers: MutableMap<String, String>, originalUrl: String, targetUrl: String) {
-        val orig = runCatching { URI(originalUrl) }.getOrNull() ?: return
-        val dest = runCatching { URI(targetUrl) }.getOrNull() ?: return
-        val sameOrigin = orig.scheme.equals(dest.scheme, true) &&
-            orig.host.equals(dest.host, true) &&
-            orig.port == dest.port
-        if (!sameOrigin) {
+        if (!isSameOrigin(originalUrl, targetUrl)) {
             val keys = headers.keys.filterNot { isSafeCrossOriginHeader(it) }
             keys.forEach { headers.remove(it) }
         }

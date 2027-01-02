@@ -1,9 +1,11 @@
 package org.skink.browser.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -19,6 +21,8 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
@@ -112,6 +116,8 @@ import org.skink.browser.ui.components.formatBytes
 import org.skink.browser.ui.components.formatPercent
 import org.skink.browser.ui.components.formatSpeed
 import org.skink.browser.ui.components.hostOf
+import org.skink.browser.ui.theme.ChromeThemeTokens
+import org.skink.browser.ui.theme.isTabletLayout
 import org.skink.browser.ui.theme.SkinkElevation
 import org.skink.browser.ui.theme.SkinkPillShape
 import org.skink.browser.ui.theme.SkinkShapes
@@ -1145,6 +1151,7 @@ private fun isSensitivePermission(permission: String): Boolean {
 fun ExtensionInstallDialog(
     prompt: PendingExtensionPrompt
 ) {
+    val chrome = ChromeThemeTokens.colors
     val required = prompt.requiredPermissions.ifEmpty {
         prompt.permissions.filterNot { it in prompt.requiredOrigins || it.contains("://") }
     }
@@ -1159,95 +1166,108 @@ fun ExtensionInstallDialog(
                 .widthIn(max = SkinkSizes.dialogMaxWidth)
                 .fillMaxWidth()
                 .heightIn(max = SkinkSizes.dialogMaxHeight),
-            shape = SkinkShapes.large,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(24.dp),
+            color = chrome.activeTab,
             tonalElevation = SkinkElevation.bar
         ) {
-            Column(modifier = Modifier.padding(SkinkSpacing.xl).verticalScroll(rememberScrollState())) {
+            Column(modifier = Modifier.padding(24.dp).verticalScroll(rememberScrollState())) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    SkinkMonogram(
-                        title = prompt.extensionName.ifBlank { prompt.title },
-                        modifier = Modifier.size(SkinkSizes.iconTileLarge)
-                    )
-                    Spacer(Modifier.width(SkinkSpacing.md))
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(chrome.omnibox),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Extension,
+                            contentDescription = null,
+                            tint = chrome.omniboxFocusRing,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Add extension", style = MaterialTheme.typography.labelMedium, color = SkinkThemeTokens.semantic.mutedText)
+                        Text("Add extension", style = MaterialTheme.typography.labelMedium, color = chrome.secondaryText)
                         Text(
                             prompt.extensionName.ifBlank { prompt.title },
                             style = MaterialTheme.typography.titleLarge,
+                            color = chrome.primaryText,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                         val meta = listOfNotNull(
                             prompt.developer.takeIf { it.isNotBlank() }?.let { "By $it" },
-                            prompt.version.takeIf { it.isNotBlank() }?.let { "Version $it" }
+                            prompt.version.takeIf { it.isNotBlank() }?.let { "v$it" }
                         ).joinToString(" · ")
                         if (meta.isNotBlank()) {
-                            Text(meta, style = MaterialTheme.typography.bodySmall, color = SkinkThemeTokens.semantic.mutedText)
+                            Text(meta, style = MaterialTheme.typography.bodySmall, color = chrome.secondaryText)
                         }
                     }
                 }
                 if (prompt.description.isNotBlank()) {
-                    Spacer(Modifier.height(SkinkSpacing.md))
-                    Text(prompt.description, style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(12.dp))
+                    Text(prompt.description, style = MaterialTheme.typography.bodyMedium, color = chrome.primaryText)
                 }
-                Spacer(Modifier.height(SkinkSpacing.md))
+                Spacer(Modifier.height(12.dp))
                 Surface(
                     color = SkinkThemeTokens.semantic.warning.copy(alpha = 0.12f),
-                    shape = SkinkShapes.medium,
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
-                        modifier = Modifier.padding(SkinkSpacing.md),
+                        modifier = Modifier.padding(12.dp),
                         verticalAlignment = Alignment.Top
                     ) {
                         Icon(
                             Icons.Rounded.WarningAmber,
                             contentDescription = null,
                             tint = SkinkThemeTokens.semantic.warning,
-                            modifier = Modifier.size(SkinkSizes.iconSm)
+                            modifier = Modifier.size(18.dp)
                         )
-                        Spacer(Modifier.width(SkinkSpacing.sm))
+                        Spacer(Modifier.width(8.dp))
                         Text(
                             "Only add extensions you trust. Extensions can read or change data on the sites you visit.",
-                            style = MaterialTheme.typography.bodySmall
+                            style = MaterialTheme.typography.bodySmall,
+                            color = chrome.primaryText
                         )
                     }
                 }
-                Spacer(Modifier.height(SkinkSpacing.md))
-                Text("Permissions requested", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                Spacer(Modifier.height(SkinkSpacing.xs))
+                Spacer(Modifier.height(16.dp))
+                Text("Permissions requested", style = MaterialTheme.typography.titleSmall, color = chrome.omniboxFocusRing)
+                Spacer(Modifier.height(6.dp))
                 if (required.isEmpty() && origins.isEmpty() && prompt.optionalPermissions.isEmpty()) {
-                    Text("This extension requests no special permissions.", style = MaterialTheme.typography.bodyMedium)
+                    Text("This extension requests no special permissions.", style = MaterialTheme.typography.bodyMedium, color = chrome.primaryText)
                 }
                 (required + origins).distinct().forEach { permission ->
                     PermissionRow(permission)
                 }
                 if (prompt.optionalPermissions.isNotEmpty() || prompt.optionalOrigins.isNotEmpty()) {
-                    Spacer(Modifier.height(SkinkSpacing.md))
-                    Text("Optional permissions", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.height(12.dp))
+                    Text("Optional permissions", style = MaterialTheme.typography.titleSmall, color = chrome.omniboxFocusRing)
                     Text(
                         "The extension can ask for these later. You can deny them when asked.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = SkinkThemeTokens.semantic.mutedText
+                        color = chrome.secondaryText
                     )
-                    Spacer(Modifier.height(SkinkSpacing.xs))
+                    Spacer(Modifier.height(4.dp))
                     (prompt.optionalPermissions + prompt.optionalOrigins).distinct().forEach { permission ->
                         PermissionRow(permission)
                     }
                 }
                 if (prompt.dataCollectionPermissions.isNotEmpty()) {
-                    Spacer(Modifier.height(SkinkSpacing.md))
-                    Text("Data collection", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.height(12.dp))
+                    Text("Data collection", style = MaterialTheme.typography.titleSmall, color = chrome.omniboxFocusRing)
                     prompt.dataCollectionPermissions.forEach { entry ->
                         Text(
                             humanPermission(entry),
                             style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.padding(vertical = SkinkSpacing.xxs)
+                            color = chrome.primaryText,
+                            modifier = Modifier.padding(vertical = 2.dp)
                         )
                     }
                 }
-                Spacer(Modifier.height(SkinkSpacing.lg))
+                Spacer(Modifier.height(20.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End
@@ -1256,11 +1276,11 @@ fun ExtensionInstallDialog(
                         onClick = { prompt.onDecision(false) },
                         modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
                     ) { Text("Cancel") }
-                    Spacer(Modifier.width(SkinkSpacing.sm))
+                    Spacer(Modifier.width(8.dp))
                     Button(
                         onClick = { prompt.onDecision(true) },
                         modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
-                    ) { Text("Add extension") }
+                    ) { Text("Install") }
                 }
             }
         }
@@ -1269,23 +1289,24 @@ fun ExtensionInstallDialog(
 
 @Composable
 private fun PermissionRow(permission: String) {
+    val chrome = ChromeThemeTokens.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = SkinkSpacing.xs),
+            .padding(vertical = 4.dp),
         verticalAlignment = Alignment.Top
     ) {
         Icon(
             imageVector = if (isSensitivePermission(permission)) Icons.Rounded.WarningAmber else Icons.Rounded.CheckCircle,
             contentDescription = null,
             tint = if (isSensitivePermission(permission)) SkinkThemeTokens.semantic.warning else SkinkThemeTokens.semantic.secure,
-            modifier = Modifier.size(SkinkSizes.iconSm)
+            modifier = Modifier.size(18.dp)
         )
-        Spacer(Modifier.width(SkinkSpacing.sm))
+        Spacer(Modifier.width(8.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(humanPermission(permission), style = MaterialTheme.typography.bodyMedium)
+            Text(humanPermission(permission), style = MaterialTheme.typography.bodyMedium, color = chrome.primaryText)
             if (humanPermission(permission) != permission) {
-                Text(permission, style = MaterialTheme.typography.labelSmall, color = SkinkThemeTokens.semantic.mutedText)
+                Text(permission, style = MaterialTheme.typography.labelSmall, color = chrome.secondaryText)
             }
         }
     }
@@ -1297,52 +1318,107 @@ fun ExtensionPopupDialog(
     session: GeckoSession,
     onClose: () -> Unit
 ) {
+    val chrome = ChromeThemeTokens.colors
     Dialog(
         onDismissRequest = onClose,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Surface(
+        BoxWithConstraints(
             modifier = Modifier
-                .padding(SkinkSpacing.md)
-                .widthIn(max = SkinkSizes.popupWidth)
-                .fillMaxWidth()
-                .heightIn(min = SkinkSizes.popupMinHeight, max = SkinkSizes.popupMaxHeight),
-            shape = SkinkShapes.large,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = SkinkElevation.bar
+                .fillMaxSize()
+                .clickable(onClick = onClose)
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().height(SkinkSpacing.toolbarHeight).padding(start = SkinkSpacing.lg),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = title.ifBlank { "Extension" },
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    SkinkTouchIconButton(
-                        icon = Icons.Rounded.Close,
-                        contentDescription = "Close extension popup",
-                        onClick = onClose
+            val isTablet = isTabletLayout(maxWidth)
+            Surface(
+                modifier = if (isTablet) {
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 60.dp, end = 12.dp, bottom = 16.dp)
+                        .widthIn(max = SkinkSizes.popupWidth)
+                        .fillMaxWidth()
+                        .heightIn(min = SkinkSizes.popupMinHeight, max = SkinkSizes.popupMaxHeight)
+                        .border(1.dp, chrome.tabDivider, RoundedCornerShape(16.dp))
+                        .clickable(enabled = false) {}
+                } else {
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .heightIn(min = 240.dp, max = 560.dp)
+                        .clickable(enabled = false) {}
+                },
+                shape = if (isTablet) RoundedCornerShape(16.dp) else RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                color = chrome.activeTab,
+                tonalElevation = SkinkElevation.bar
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (!isTablet) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 10.dp, bottom = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(36.dp)
+                                    .height(4.dp)
+                                    .clip(CircleShape)
+                                    .background(chrome.tabDivider)
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .padding(start = 12.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(chrome.omnibox),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Extension,
+                                contentDescription = null,
+                                tint = chrome.omniboxFocusRing,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = title.ifBlank { "Extension" },
+                            style = MaterialTheme.typography.titleMedium,
+                            color = chrome.primaryText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        SkinkTouchIconButton(
+                            icon = Icons.Rounded.Close,
+                            contentDescription = "Close extension popup",
+                            tint = chrome.iconTint,
+                            onClick = onClose
+                        )
+                    }
+                    HorizontalDivider(color = chrome.tabDivider.copy(alpha = 0.5f))
+                    AndroidView(
+                        factory = { ctx -> GeckoView(ctx).apply { setSession(session) } },
+                        update = { view ->
+                            if (view.session !== session) {
+                                if (view.session != null) view.releaseSession()
+                                view.setSession(session)
+                            }
+                        },
+                        onRelease = { view ->
+                            if (view.session != null) view.releaseSession()
+                        },
+                        modifier = Modifier.fillMaxWidth().weight(1f)
                     )
                 }
-                HorizontalDivider(color = SkinkThemeTokens.semantic.divider)
-                AndroidView(
-                    factory = { ctx -> GeckoView(ctx).apply { setSession(session) } },
-                    update = { view ->
-                        if (view.session !== session) {
-                            if (view.session != null) view.releaseSession()
-                            view.setSession(session)
-                        }
-                    },
-                    onRelease = { view ->
-                        if (view.session != null) view.releaseSession()
-                    },
-                    modifier = Modifier.fillMaxWidth().weight(1f)
-                )
             }
         }
     }

@@ -71,6 +71,7 @@ import org.skink.browser.ui.components.SkinkSettingSwitchRow
 import org.skink.browser.ui.components.SkinkTouchIconButton
 import org.skink.browser.ui.components.formatBytes
 import org.skink.browser.ui.components.formatDateTime
+import org.skink.browser.ui.theme.ChromeThemeTokens
 import org.skink.browser.ui.theme.SkinkElevation
 import org.skink.browser.ui.theme.SkinkShapes
 import org.skink.browser.ui.theme.SkinkSizes
@@ -125,6 +126,7 @@ fun AddDownloadDialog(
         trimmed.startsWith("ftp://", true)
     val canStart = isMagnet || isSupportedUrl
 
+    val chrome = ChromeThemeTokens.colors
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -139,8 +141,8 @@ fun AddDownloadDialog(
                     .fillMaxWidth()
                     .heightIn(max = SkinkSizes.dialogMaxHeight)
             },
-            shape = if (windowInfo.isCompact) RectangleShape else SkinkShapes.large,
-            color = MaterialTheme.colorScheme.background,
+            shape = if (windowInfo.isCompact) RectangleShape else RoundedCornerShape(16.dp),
+            color = chrome.activeTab,
             tonalElevation = SkinkElevation.bar
         ) {
             Column(
@@ -622,6 +624,7 @@ fun TorrentFileSelectionDialog(
     val selectedBytes = files.filter { it.index in selected }.sumOf { it.sizeBytes }
     val totalBytes = files.sumOf { it.sizeBytes }
 
+    val chrome = ChromeThemeTokens.colors
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -632,8 +635,8 @@ fun TorrentFileSelectionDialog(
                 .widthIn(max = SkinkSizes.dialogMaxWidth)
                 .fillMaxWidth()
                 .heightIn(max = SkinkSizes.dialogMaxHeight),
-            shape = SkinkShapes.large,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(16.dp),
+            color = chrome.activeTab,
             tonalElevation = SkinkElevation.bar
         ) {
             Column(modifier = Modifier.padding(SkinkSpacing.lg)) {
@@ -664,11 +667,20 @@ fun TorrentFileSelectionDialog(
                 }
                 Text(
                     "Selected ${formatBytes(selectedBytes)} of ${formatBytes(totalBytes)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = SkinkThemeTokens.semantic.mutedText,
+                    style = MaterialTheme.typography.bodySmall.tabular(),
+                    color = chrome.secondaryText,
                     modifier = Modifier.padding(bottom = SkinkSpacing.sm)
                 )
-                HorizontalDivider(color = SkinkThemeTokens.semantic.divider)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = SkinkSpacing.sm),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    ChromeTagChip(label = "IP visible to swarm", accent = SkinkThemeTokens.semantic.warning)
+                    ChromeTagChip(label = "Unmetered upload only", accent = chrome.omniboxFocusRing)
+                    ChromeTagChip(label = "Stop at 1.0 ratio")
+                }
+                HorizontalDivider(color = chrome.tabDivider.copy(alpha = 0.5f))
                 LazyColumn(modifier = Modifier.heightIn(max = SkinkSizes.dialogListMaxHeight)) {
                     items(files, key = { it.index }) { file ->
                         val checked = file.index in selected

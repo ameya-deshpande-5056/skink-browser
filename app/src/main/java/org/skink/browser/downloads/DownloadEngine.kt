@@ -143,6 +143,7 @@ class DownloadEngine(
     val sessionBytesReceived = AtomicLong(0L)
     @Volatile var alternateSpeedLimitBps: Long = 0L
     @Volatile var defaultDohUrl: String = ""
+    @Volatile var defaultProxyUrl: String = ""
     @Volatile var domainRules: List<DomainRule> = emptyList()
     @Volatile var ioBufferBytes: Int = DEFAULT_BUFFER_BYTES
 
@@ -203,6 +204,7 @@ class DownloadEngine(
             targetPath = recordTargetPath,
             category = category,
             status = DownloadStatus.QUEUED,
+            pausedByMetered = false,
             errorMessage = "",
             totalBytes = if (effectiveRequest.expectedTotalBytes > 0) effectiveRequest.expectedTotalBytes else existing.totalBytes,
             request = effectiveRequest
@@ -312,20 +314,43 @@ class DownloadEngine(
         return id
     }
 
-    fun pause(id: String) {
+    /**
+     * Pauses a download. A policy pause leaves an already paused or finished record alone,
+     * and a manual pause clears the metered-pause mark.
+     */
+    @Synchronized
+    fun pause(id: String, byPolicy: Boolean = false) {
+        if (byPolicy && findRecord(id)?.status?.isActive != true) return
         hlsJobs[id]?.pause()
+        // Capture the planner before cancelling so the final segment layout is not lost.
+        val saved = planners[id]?.save()?.mapIndexed { i, r ->
+            SegmentInfo(i, r.start, r.end - 1, r.cursor - r.start, r.cursor - r.start, DownloadStatus.PAUSED)
+        }
         activeJobs.remove(id)?.cancel(CancellationException("Paused"))
-        updateRecord(id) {
-            it.copy(
+        updateRecord(id) { rec ->
+            if (byPolicy && !rec.status.isActive) rec
+            else rec.copy(
                 status = DownloadStatus.PAUSED,
+                pausedByMetered = byPolicy,
                 speedBytesPerSec = 0.0,
-                segments = planners[id]?.save()?.mapIndexed { i, r ->
-                    SegmentInfo(i, r.start, r.end - 1, r.cursor - r.start, r.cursor - r.start, DownloadStatus.PAUSED)
-                } ?: it.segments
+                segments = saved ?: rec.segments
             )
         }
     }
 
+    /**
+     * Resumes a download that is still paused by the metered policy. The check and the
+     * resume happen under the same lock as [pause], so a manual pause cannot be undone.
+     */
+    @Synchronized
+    internal fun resumeIfPausedByMetered(id: String): Boolean {
+        val record = findRecord(id) ?: return false
+        if (record.status != DownloadStatus.PAUSED || !record.pausedByMetered) return false
+        enqueue(record.request.copy(existingId = record.id))
+        return true
+    }
+
+    @Synchronized
     fun cancel(id: String, deletePart: Boolean = true) {
         hlsJobs.remove(id)?.cancel()
         activeJobs.remove(id)?.cancel(CancellationException("Canceled"))
@@ -403,11 +428,13 @@ class DownloadEngine(
     private fun startTransfer(id: String, request: DownloadRequest, target: File) {
         activeJobs[id]?.cancel()
         val job = scope.launch(Dispatchers.IO) {
+            var openedClient: OkHttpClient? = null
             try {
+                val http = buildHttpClient(request).also { openedClient = it }
                 updateRecord(id) { it.copy(status = DownloadStatus.CONNECTING, errorMessage = "") }
                 if (DashDownloader.isDashUrl(request.url)) {
                     val dashTarget = DashDownloader.dashTargetFile(target)
-                    val dash = DashDownloader(buildHttpClient(request))
+                    val dash = DashDownloader(http)
                     val res = dash.download(
                         manifestUrl = request.url,
                         targetFile = dashTarget,
@@ -436,7 +463,7 @@ class DownloadEngine(
                 }
                 if (request.url.contains(".m3u8", ignoreCase = true)) {
                     val hlsTarget = hlsTargetFile(target)
-                    val hls = HlsDownloader(buildHttpClient(request))
+                    val hls = HlsDownloader(http)
                     hlsJobs[id] = hls
                     val res = hls.download(
                         playlistUrl = request.url,
@@ -494,12 +521,35 @@ class DownloadEngine(
                 }
 
                 var attempt = 0
+                var effectiveRequest = request
+                var rangeFallbackUsed = false
                 while (true) {
                     try {
-                        runHttpTransfer(id, request, target)
+                        runHttpTransfer(id, effectiveRequest, target, http)
                         break
                     } catch (e: CancellationException) {
                         throw e
+                    } catch (e: RangeIgnoredException) {
+                        // The server answered a ranged request with HTTP 200. Restart the transfer as a
+                        // single connection instead of writing a full body at segment offsets.
+                        if (rangeFallbackUsed) throw e
+                        rangeFallbackUsed = true
+                        val stalePart = File("${target.absolutePath}.part")
+                        // Only the staging file of this download is removed; a fresh single-connection
+                        // transfer starts from byte 0.
+                        if (stalePart.exists() && stalePart.isFile) stalePart.delete()
+                        effectiveRequest = effectiveRequest.copy(
+                            segments = 1,
+                            dynamicSegmentation = false,
+                            resumeSegments = emptyList()
+                        )
+                        updateRecord(id) {
+                            it.copy(
+                                status = DownloadStatus.CONNECTING,
+                                completedBytes = 0,
+                                errorMessage = "Server ignored Range requests; restarting with one connection"
+                            )
+                        }
                     } catch (e: Exception) {
                         if (!RetryPolicy.isRetriable(e) || attempt >= request.maxRetries) throw e
                         attempt++
@@ -524,14 +574,23 @@ class DownloadEngine(
                         errorMessage = e.message ?: "Download failed"
                     )
                 }
+            } finally {
+                openedClient?.let { client ->
+                    runCatching { client.dispatcher.executorService.shutdown() }
+                    runCatching { client.connectionPool.evictAll() }
+                }
             }
         }
         activeJobs[id] = job
     }
 
-    private suspend fun runHttpTransfer(id: String, request: DownloadRequest, initialTarget: File) {
+    private suspend fun runHttpTransfer(
+        id: String,
+        request: DownloadRequest,
+        initialTarget: File,
+        client: OkHttpClient
+    ) {
         var currentUrl = request.url
-        val client = buildHttpClient(request)
         val headers = request.headers.toMutableMap()
         val host = runCatching { URI(currentUrl).host.orEmpty() }.getOrDefault("")
         val rule = DomainRule.findBestMatch(domainRules, host)
@@ -624,9 +683,6 @@ class DownloadEngine(
             if (totalBytes > 0 && raf.length() != totalBytes) {
                 raf.setLength(totalBytes)
             }
-            val magicBuffer = ByteArray(FileNaming.MAGIC_HEADER_SIZE)
-            var magicReadLen = 0
-
             if (!useSegments) {
                 val existingLen = if (partFile.exists()) partFile.length() else 0L
                 val resumeFrom = if (finalProbe.rangeSupported && existingLen > 0 && (totalBytes <= 0 || existingLen < totalBytes)) existingLen else 0L
@@ -647,11 +703,6 @@ class DownloadEngine(
                         val n = stream.read(buf)
                         if (n <= 0) break
                         limiter.acquire(n)
-                        if (written < FileNaming.MAGIC_HEADER_SIZE) {
-                            val copyLen = minOf(n, FileNaming.MAGIC_HEADER_SIZE - written.toInt())
-                            System.arraycopy(buf, 0, magicBuffer, written.toInt(), copyLen)
-                            magicReadLen = maxOf(magicReadLen, written.toInt() + copyLen)
-                        }
                         raf.write(buf, 0, n)
                         written += n
                         sessionBytesReceived.addAndGet(n.toLong())
@@ -689,7 +740,11 @@ class DownloadEngine(
                                     val rangeHeader = "bytes=${assignment.from}-${assignment.to - 1}"
                                     val req = buildGetOrPostRequest(currentUrl, headers, request, rangeHeader)
                                     client.newCall(req).execute().use { resp ->
-                                        if (resp.code != 206 && resp.code != 200) httpError(resp)
+                                        if (resp.code == 200) {
+                                            // A 200 body starts at byte 0. Writing it at a segment offset would corrupt the file.
+                                            throw RangeIgnoredException("Server ignored Range requests (HTTP 200)")
+                                        }
+                                        if (resp.code != 206) httpError(resp)
                                         planner.recordTtfbSample(System.currentTimeMillis() - t0)
                                         val stream = resp.body.byteStream()
                                         var pos = assignment.from
@@ -701,11 +756,6 @@ class DownloadEngine(
                                             if (claim.lost || claim.granted <= 0) break
                                             val toWrite = claim.granted.toInt()
                                             limiter.acquire(toWrite)
-                                            if (pos < FileNaming.MAGIC_HEADER_SIZE) {
-                                                val copyLen = minOf(toWrite, FileNaming.MAGIC_HEADER_SIZE - pos.toInt())
-                                                System.arraycopy(buf, 0, magicBuffer, pos.toInt(), copyLen)
-                                                magicReadLen = maxOf(magicReadLen, pos.toInt() + copyLen)
-                                            }
                                             val bb = ByteBuffer.wrap(buf, 0, toWrite)
                                             synchronized(channel) {
                                                 channel.position(pos)
@@ -883,7 +933,7 @@ class DownloadEngine(
         val headReq = Request.Builder().url(url).head().apply {
             BrowserCamouflage.buildOrderedHeaders(headers, BrowserCamouflage.Profile.AUTO).forEach { (k, v) -> header(k, v) }
             if (reqSpec.username.isNotEmpty()) header("Authorization", Credentials.basic(reqSpec.username, reqSpec.password))
-            tag(RedirectTag::class.java, RedirectTag(url, reqSpec.maximumRedirects))
+            tag(DownloadHttpClients.RedirectTag::class.java, DownloadHttpClients.RedirectTag(url, reqSpec.maximumRedirects))
         }.build()
         runCatching {
             client.newCall(headReq).execute().use { resp ->
@@ -943,7 +993,7 @@ class DownloadEngine(
         if (reqSpec.username.isNotEmpty()) {
             builder.header("Authorization", Credentials.basic(reqSpec.username, reqSpec.password))
         }
-        builder.tag(RedirectTag::class.java, RedirectTag(url, reqSpec.maximumRedirects))
+        builder.tag(DownloadHttpClients.RedirectTag::class.java, DownloadHttpClients.RedirectTag(url, reqSpec.maximumRedirects))
         if (reqSpec.httpMethod.equals("POST", true)) {
             builder.post(reqSpec.requestBody.toRequestBody(null))
         } else {
@@ -952,60 +1002,16 @@ class DownloadEngine(
         return builder.build()
     }
 
-    private fun buildHttpClient(request: DownloadRequest): OkHttpClient {
-        val builder = OkHttpClient.Builder()
-            .connectTimeout(request.connectTimeoutSeconds.toLong(), TimeUnit.SECONDS)
-            .readTimeout(request.lowSpeedTimeoutSeconds.toLong(), TimeUnit.SECONDS)
-            .followRedirects(true)
-            .dispatcher(Dispatcher().apply {
-                maxRequestsPerHost = request.perHostConnectionLimit.coerceIn(1, 128)
-            })
-            .addNetworkInterceptor(redirectInterceptor())
-        parseProxy(request.proxyUrl)?.let { builder.proxy(it) }
-        val dohUrl = request.dohUrl.ifBlank { defaultDohUrl }
-        val baseDns: Dns = if (dohUrl.isNotBlank()) DohResolver.create(dohUrl) else Dns.SYSTEM
-        builder.dns(object : Dns {
-            override fun lookup(hostname: String): List<InetAddress> {
-                val addrs = baseDns.lookup(hostname)
-                if (request.allowPrivateNetworkRedirects) return addrs
-                val safe = addrs.filterNot { NetworkSecurity.isPrivateOrLoopbackAddress(it) }
-                if (safe.isEmpty()) error("Blocked private/loopback address for $hostname")
-                return safe
-            }
-        })
-        if (request.insecureSkipSslVerification) {
-            val trustAll = object : X509TrustManager {
-                override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
-                override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
-                override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
-            }
-            val sslContext = SSLContext.getInstance("TLS").apply {
-                init(null, arrayOf<TrustManager>(trustAll), null)
-            }
-            builder.sslSocketFactory(sslContext.socketFactory, trustAll)
-            builder.hostnameVerifier { _, _ -> true }
-        }
-        return builder.build()
-    }
-
-    private fun redirectInterceptor(): Interceptor = Interceptor { chain ->
-        val request = chain.request()
-        val tag = request.tag(RedirectTag::class.java)
-            ?: return@Interceptor chain.proceed(request)
-        val hops = tag.hops.incrementAndGet()
-        if (hops > tag.maxRedirects + 1) {
-            throw java.io.IOException("Too many redirects (max ${tag.maxRedirects})")
-        }
-        var outgoing = request
-        if (!NetworkSecurity.isSameOrigin(tag.originalUrl, request.url.toString())) {
-            val b = request.newBuilder()
-            b.removeHeader("Authorization")
-            b.removeHeader("Cookie")
-            b.removeHeader("Proxy-Authorization")
-            outgoing = b.build()
-        }
-        chain.proceed(outgoing)
-    }
+    private fun buildHttpClient(request: DownloadRequest): OkHttpClient =
+        DownloadHttpClients.build(
+            proxyUrl = request.proxyUrl.ifBlank { defaultProxyUrl },
+            dohUrl = request.dohUrl.ifBlank { defaultDohUrl },
+            allowPrivateNetworkRedirects = request.allowPrivateNetworkRedirects,
+            insecureSkipSslVerification = request.insecureSkipSslVerification,
+            connectTimeoutSeconds = request.connectTimeoutSeconds.toLong(),
+            readTimeoutSeconds = request.lowSpeedTimeoutSeconds.toLong(),
+            perHostConnectionLimit = request.perHostConnectionLimit
+        )
 
     private fun executeSimple(
         client: OkHttpClient,
@@ -1121,7 +1127,12 @@ class DownloadEngine(
         val before = findRecord(id)
         fun apply(list: List<DownloadRecord>): List<DownloadRecord> {
             val current = list.firstOrNull { it.id == id } ?: return list
-            val updated = transform(current).copy(updatedAtMs = System.currentTimeMillis())
+            val transformed = transform(current)
+            // The metered-pause mark only applies while the record is paused.
+            val cleared = if (transformed.status != DownloadStatus.PAUSED) {
+                transformed.copy(pausedByMetered = false)
+            } else transformed
+            val updated = cleared.copy(updatedAtMs = System.currentTimeMillis())
             return list.upsertUnique(updated)
         }
         _records.update { apply(it) }
@@ -1155,11 +1166,8 @@ class DownloadEngine(
         }
     }
 
-    private data class RedirectTag(
-        val originalUrl: String,
-        val maxRedirects: Int,
-        val hops: AtomicInteger = AtomicInteger(0)
-    )
+    /** A server answered a ranged request with HTTP 200, so segment offsets are not valid. */
+    internal class RangeIgnoredException(message: String) : java.io.IOException(message)
 
     companion object {
         const val DEFAULT_BUFFER_BYTES = 64 * 1024
