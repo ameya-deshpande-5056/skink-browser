@@ -144,7 +144,7 @@ import org.skink.browser.ui.components.formatSpeed
 import org.skink.browser.ui.components.hostOf
 import org.skink.browser.ui.components.humanReadableError
 import org.skink.browser.ui.theme.ChromeThemeTokens
-import org.skink.browser.ui.theme.isTabletLayout
+import org.skink.browser.ui.theme.isDesktopTabletLayout
 import org.skink.browser.ui.theme.SkinkShapes
 import org.skink.browser.ui.theme.SkinkSizes
 import org.skink.browser.ui.theme.SkinkSpacing
@@ -208,6 +208,7 @@ fun DownloadsScreen(
     onSetQueueConcurrency: (String, Int) -> Unit = { _, _ -> },
     onSetQueueEnabled: (String, Boolean) -> Unit = { _, _ -> },
     showBack: Boolean = true,
+    embedded: Boolean = false,
     onUpdateDownload: ((DownloadRecord, DownloadRequest) -> Unit)? = null,
     onRenameDownload: ((String, String) -> Result<Unit>)? = null,
     downloadLocation: DownloadFolderAccess.LocationInfo? = null,
@@ -620,8 +621,13 @@ fun DownloadsScreen(
     }
     val chrome = ChromeThemeTokens.colors
     val scaffoldTitle = if (selectionMode) "${selectedKeys.size} selected" else "Downloads"
-    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(chrome.omnibox)) {
-        val useTwoPane = isTabletLayout(maxWidth)
+    androidx.compose.material3.Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = chrome.omnibox,
+        contentColor = MaterialTheme.colorScheme.onSurface
+    ) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useTwoPane = isDesktopTabletLayout(maxWidth)
         if (!useTwoPane && (detailRecord != null || detailTorrent != null)) {
             val rec = detailRecord
             if (rec != null) {
@@ -682,10 +688,13 @@ fun DownloadsScreen(
             Scaffold(
                 modifier = Modifier
                     .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .imePadding(),
+                    .then(
+                        if (embedded) Modifier
+                        else Modifier.statusBarsPadding().navigationBarsPadding().imePadding()
+                    ),
                 containerColor = chrome.omnibox,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                contentWindowInsets = if (embedded) androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0) else androidx.compose.material3.ScaffoldDefaults.contentWindowInsets,
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 topBar = {
                     Column(modifier = Modifier.fillMaxWidth().background(chrome.toolbar)) {
@@ -930,6 +939,7 @@ fun DownloadsScreen(
                 }
             }
         }
+    }
     }
     }
 

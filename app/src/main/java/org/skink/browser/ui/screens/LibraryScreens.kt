@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import org.skink.browser.data.BookmarkEntry
 import org.skink.browser.data.HistoryEntry
+import org.skink.browser.ui.components.SiteFavicon
 import org.skink.browser.ui.components.SkinkMonogram
 import org.skink.browser.ui.components.SkinkStateView
 import org.skink.browser.ui.components.SkinkTouchIconButton
@@ -106,7 +107,8 @@ fun BookmarksScreen(
     onRemoveBookmark: (String) -> Unit,
     onAddCurrentPage: (() -> Unit)? = null,
     canAddCurrentPage: Boolean = false,
-    showBack: Boolean = true
+    showBack: Boolean = true,
+    embedded: Boolean = false
 ) {
     val chrome = ChromeThemeTokens.colors
     val context = LocalContext.current
@@ -122,10 +124,13 @@ fun BookmarksScreen(
     Scaffold(
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding(),
+            .then(
+                if (embedded) Modifier
+                else Modifier.statusBarsPadding().navigationBarsPadding().imePadding()
+            ),
         containerColor = chrome.omnibox,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        contentWindowInsets = if (embedded) androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0) else androidx.compose.material3.ScaffoldDefaults.contentWindowInsets,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             Column(modifier = Modifier.fillMaxWidth().background(chrome.toolbar)) {
@@ -202,7 +207,7 @@ fun BookmarksScreen(
                     modifier = Modifier.fillMaxSize()
                 )
                 else -> LazyColumn(
-                    modifier = Modifier.widthIn(max = 680.dp).fillMaxSize(),
+                    modifier = Modifier.widthIn(max = 960.dp).fillMaxSize(),
                     contentPadding = PaddingValues(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -265,7 +270,7 @@ private fun BookmarkRow(
             .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        SkinkMonogram(title = bookmark.title, url = bookmark.url)
+        SiteFavicon(url = bookmark.url, title = bookmark.title, size = 24.dp)
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -330,7 +335,8 @@ fun HistoryScreen(
     onOpenInNewTab: (String) -> Unit,
     onRemoveHistory: (String) -> Unit,
     onClearHistory: () -> Unit,
-    showBack: Boolean = true
+    showBack: Boolean = true,
+    embedded: Boolean = false
 ) {
     val chrome = ChromeThemeTokens.colors
     val context = LocalContext.current
@@ -348,10 +354,13 @@ fun HistoryScreen(
     Scaffold(
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding(),
+            .then(
+                if (embedded) Modifier
+                else Modifier.statusBarsPadding().navigationBarsPadding().imePadding()
+            ),
         containerColor = chrome.omnibox,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        contentWindowInsets = if (embedded) androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0) else androidx.compose.material3.ScaffoldDefaults.contentWindowInsets,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             Column(modifier = Modifier.fillMaxWidth().background(chrome.toolbar)) {
@@ -426,7 +435,7 @@ fun HistoryScreen(
                     modifier = Modifier.fillMaxSize()
                 )
                 else -> LazyColumn(
-                    modifier = Modifier.widthIn(max = 680.dp).fillMaxSize(),
+                    modifier = Modifier.widthIn(max = 960.dp).fillMaxSize(),
                     contentPadding = PaddingValues(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -528,12 +537,7 @@ private fun HistoryRow(
                 .background(chrome.omnibox),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                Icons.Rounded.History,
-                contentDescription = null,
-                tint = chrome.iconTint,
-                modifier = Modifier.size(18.dp)
-            )
+            SiteFavicon(url = entry.url, title = entry.title, size = 20.dp)
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {

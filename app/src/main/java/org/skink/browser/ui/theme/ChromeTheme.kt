@@ -11,22 +11,23 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /**
- * Returns true only on tablet-sized devices (`smallestScreenWidthDp >= 600`) whose current
- * window width is also at least `600.dp`. Phones rotated into landscape stay compact, and
- * narrow split-screen windows on tablets collapse to compact.
+ * Strict desktop-tablet layout gate: returns true only on tablet-sized devices
+ * (`smallestScreenWidthDp >= 600`) whose current window width is also at least `600.dp`.
+ * Phones rotated into landscape stay strictly on the compact phone layout, and narrow
+ * split-screen windows on tablets collapse to compact.
  */
 @Composable
-fun isTabletLayout(maxWidth: Dp): Boolean =
+fun isDesktopTabletLayout(maxWidth: Dp): Boolean =
     LocalConfiguration.current.smallestScreenWidthDp >= 600 && maxWidth >= 600.dp
 
 /**
- * Returns true on phones rotated into landscape (`!isTabletLayout && ORIENTATION_LANDSCAPE`),
+ * Returns true on phones rotated into landscape (`!isDesktopTabletLayout && ORIENTATION_LANDSCAPE`),
  * letting UI chrome tighten vertical height and handle camera cutouts without altering
  * portrait phones or tablets.
  */
 @Composable
 fun isPhoneLandscape(maxWidth: Dp): Boolean =
-    !isTabletLayout(maxWidth) &&
+    !isDesktopTabletLayout(maxWidth) &&
         LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
 /**

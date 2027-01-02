@@ -10,11 +10,13 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.text.BasicTextField
@@ -86,7 +88,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -109,6 +115,7 @@ import org.skink.browser.browser.TabUiState
 import org.skink.browser.data.SavedTab
 import org.skink.browser.ui.adaptive.SkinkWindowInfo
 import org.skink.browser.ui.components.ChromeTabShape
+import org.skink.browser.ui.components.SiteFavicon
 import org.skink.browser.ui.components.SkinkMonogram
 import org.skink.browser.ui.components.SkinkStateView
 import org.skink.browser.ui.components.SkinkStatusBadge
@@ -119,6 +126,7 @@ import org.skink.browser.ui.theme.ChromeThemeTokens
 import org.skink.browser.ui.theme.DarkChromeColors
 import org.skink.browser.ui.theme.LightChromeColors
 import org.skink.browser.ui.theme.PrivateChromeColors
+import org.skink.browser.ui.theme.isDesktopTabletLayout
 import org.skink.browser.ui.theme.isPhoneLandscape
 import org.skink.browser.ui.theme.SkinkGroupColors
 import org.skink.browser.ui.theme.SkinkShapes
@@ -134,6 +142,7 @@ fun TabSwitcherScreen(
     activePrivate: Boolean,
     windowInfo: SkinkWindowInfo,
     tabPreviews: Map<String, android.graphics.Bitmap> = emptyMap(),
+    favicons: Map<String, android.graphics.Bitmap> = emptyMap(),
     onBack: () -> Unit,
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
@@ -188,9 +197,12 @@ fun TabSwitcherScreen(
 
     Surface(
         modifier = Modifier.fillMaxSize(),
-        color = modeChrome.tabStrip
+        color = modeChrome.tabStrip,
+        contentColor = MaterialTheme.colorScheme.onSurface
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isTablet = isDesktopTabletLayout(maxWidth)
+        val isExpandedTablet = isTablet && maxWidth >= 840.dp
         val compactLandscape = isPhoneLandscape(maxWidth)
         Column(
             modifier = Modifier
@@ -381,51 +393,8 @@ fun TabSwitcherScreen(
                         )
                     }
                 }
-                Spacer(Modifier.height(SkinkSpacing.sm))
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(SkinkSpacing.sm)
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = if (!showPrivate) modeChrome.omniboxFocusRing.copy(alpha = 0.22f) else modeChrome.omnibox,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable { showPrivate = false; selectedGroup = null; selectedIds = emptySet() }
-                    ) {
-                        Text(
-                            text = "Normal (${uiState.tabs.count { !it.isPrivate }})",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (!showPrivate) modeChrome.primaryText else modeChrome.secondaryText,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
-                        )
-                    }
-                    Surface(
-                        shape = CircleShape,
-                        color = if (showPrivate) modeChrome.omniboxFocusRing.copy(alpha = 0.28f) else modeChrome.omnibox,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable {
-                                if (uiState.settings.biometricLockPrivateTabs && !uiState.privateTabsUnlocked) {
-                                    onRequestPrivateUnlock { showPrivate = true; selectedGroup = null; selectedIds = emptySet() }
-                                } else {
-                                    showPrivate = true
-                                    selectedGroup = null
-                                    selectedIds = emptySet()
-                                }
-                            }
-                    ) {
-                        Text(
-                            text = "Private (${uiState.tabs.count { it.isPrivate }})",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (showPrivate) modeChrome.primaryText else modeChrome.secondaryText,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
-                        )
-                    }
-                }
                 if (groups.isNotEmpty()) {
-                    Spacer(Modifier.height(SkinkSpacing.xs))
+                    Spacer(Modifier.height(SkinkSpacing.sm))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(SkinkSpacing.sm),
                         verticalArrangement = Arrangement.spacedBy(SkinkSpacing.xs)
@@ -488,8 +457,8 @@ fun TabSwitcherScreen(
             } else if (grid) {
                 val gridCells = when {
                     compactLandscape -> GridCells.Adaptive(minSize = 180.dp)
-                    !windowInfo.isTablet -> GridCells.Fixed(2)
-                    windowInfo.isExpandedWidth -> GridCells.Fixed(4)
+                    !isTablet -> GridCells.Fixed(2)
+                    isExpandedTablet -> GridCells.Fixed(4)
                     else -> GridCells.Fixed(3)
                 }
                 LazyVerticalGrid(
@@ -513,6 +482,7 @@ fun TabSwitcherScreen(
                             TabGridCard(
                                 tab = tab,
                                 preview = tabPreviews[tab.id],
+                                favicon = favicons[hostOf(tab.url).lowercase()],
                                 isActive = tab.id == uiState.activeTabId,
                                 selectionMode = selectionMode,
                                 isSelected = tab.id in selectedIds,
@@ -531,7 +501,14 @@ fun TabSwitcherScreen(
                                     }
                                 },
                                 onMove = { delta -> onMoveTab(tab.id, delta) },
-                                onClose = { onCloseTab(tab.id) }
+                                onClose = { onCloseTab(tab.id) },
+                                allowDragReorder = !selectionMode && query.isBlank() && selectedGroup == null,
+                                gridColumns = when {
+                                    compactLandscape -> 3
+                                    !isTablet -> 2
+                                    isExpandedTablet -> 4
+                                    else -> 3
+                                }
                             )
                         }
                     }
@@ -559,6 +536,7 @@ fun TabSwitcherScreen(
                         TabListRow(
                             tab = tab,
                             preview = tabPreviews[tab.id],
+                            favicon = favicons[hostOf(tab.url).lowercase()],
                             isActive = tab.id == uiState.activeTabId,
                             selectionMode = selectionMode,
                             isSelected = tab.id in selectedIds,
@@ -595,11 +573,22 @@ fun TabSwitcherScreen(
     }
 
     actionTab?.let { tab ->
+        val tabIdx = allModeTabs.indexOfFirst { it.id == tab.id }
         AlertDialog(
             onDismissRequest = { actionTab = null },
             title = { Text(tab.title.ifBlank { "Tab" }, maxLines = 2, overflow = TextOverflow.Ellipsis) },
             text = {
                 Column {
+                    TextButton(
+                        onClick = { actionTab = null; onMoveTab(tab.id, -1) },
+                        enabled = tabIdx > 0,
+                        modifier = Modifier.fillMaxWidth().sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                    ) { Text("Move earlier") }
+                    TextButton(
+                        onClick = { actionTab = null; onMoveTab(tab.id, 1) },
+                        enabled = tabIdx in 0 until allModeTabs.lastIndex,
+                        modifier = Modifier.fillMaxWidth().sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                    ) { Text("Move later") }
                     TextButton(
                         onClick = { actionTab = null; onTogglePinned(tab.id) },
                         modifier = Modifier.fillMaxWidth().sizeIn(minHeight = SkinkSpacing.touchTargetMin)
@@ -778,18 +767,91 @@ private fun SwipeToCloseTabContainer(
 private fun TabGridCard(
     tab: TabUiState,
     preview: android.graphics.Bitmap?,
+    favicon: android.graphics.Bitmap? = null,
     isActive: Boolean,
     selectionMode: Boolean,
     isSelected: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onMove: (Int) -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    allowDragReorder: Boolean = false,
+    gridColumns: Int = 2
 ) {
+    val haptic = LocalHapticFeedback.current
+    var isDragging by remember(tab.id) { mutableStateOf(false) }
+    var dragOffsetX by remember(tab.id) { mutableStateOf(0f) }
+    var dragOffsetY by remember(tab.id) { mutableStateOf(0f) }
+    var cardWidthPx by remember(tab.id) { mutableStateOf(0f) }
+    var cardHeightPx by remember(tab.id) { mutableStateOf(0f) }
+
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .height(SkinkSizes.tabPreviewHeight)
+            .zIndex(if (isDragging) 2f else 0f)
+            .onSizeChanged {
+                cardWidthPx = it.width.toFloat()
+                cardHeightPx = it.height.toFloat()
+            }
+            .graphicsLayer {
+                translationX = dragOffsetX
+                translationY = dragOffsetY
+                scaleX = if (isDragging) 1.03f else 1f
+                scaleY = if (isDragging) 1.03f else 1f
+            }
+            .then(
+                if (!allowDragReorder) Modifier
+                else Modifier.pointerInput(tab.id, gridColumns, cardWidthPx, cardHeightPx) {
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = {
+                            isDragging = true
+                            dragOffsetX = 0f
+                            dragOffsetY = 0f
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        },
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+                            dragOffsetX += dragAmount.x
+                            dragOffsetY += dragAmount.y
+                            val xThreshold = (cardWidthPx * 0.55f).coerceAtLeast(80f)
+                            val yThreshold = (cardHeightPx * 0.6f).coerceAtLeast(80f)
+                            when {
+                                dragOffsetX >= xThreshold -> {
+                                    onMove(1)
+                                    dragOffsetX -= xThreshold
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                dragOffsetX <= -xThreshold -> {
+                                    onMove(-1)
+                                    dragOffsetX += xThreshold
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                dragOffsetY >= yThreshold -> {
+                                    onMove(gridColumns)
+                                    dragOffsetY -= yThreshold
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                dragOffsetY <= -yThreshold -> {
+                                    onMove(-gridColumns)
+                                    dragOffsetY += yThreshold
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                            }
+                        },
+                        onDragEnd = {
+                            isDragging = false
+                            dragOffsetX = 0f
+                            dragOffsetY = 0f
+                        },
+                        onDragCancel = {
+                            isDragging = false
+                            dragOffsetX = 0f
+                            dragOffsetY = 0f
+                        }
+                    )
+                }
+            )
             .clip(RoundedCornerShape(16.dp))
             .then(
                 if (isActive) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(16.dp))
@@ -819,7 +881,12 @@ private fun TabGridCard(
                     )
                     Spacer(Modifier.width(6.dp))
                 }
-                SkinkMonogram(title = tab.title, url = tab.url, isPrivate = tab.isPrivate, modifier = Modifier.size(20.dp))
+                SiteFavicon(
+                    url = tab.url,
+                    title = tab.title,
+                    isPrivate = tab.isPrivate,
+                    size = SkinkSizes.tabFaviconSize
+                )
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = tab.title.ifBlank { "Untitled" },
@@ -920,6 +987,7 @@ private fun TabGridCard(
 private fun TabListRow(
     tab: TabUiState,
     preview: android.graphics.Bitmap?,
+    favicon: android.graphics.Bitmap? = null,
     isActive: Boolean,
     selectionMode: Boolean,
     isSelected: Boolean,
@@ -962,7 +1030,12 @@ private fun TabListRow(
                     alignment = Alignment.TopCenter
                 )
             } else {
-                SkinkMonogram(title = tab.title, url = tab.url, isPrivate = tab.isPrivate)
+                SiteFavicon(
+                    url = tab.url,
+                    title = tab.title,
+                    isPrivate = tab.isPrivate,
+                    size = SkinkSizes.tabFaviconSize
+                )
             }
             Spacer(Modifier.width(SkinkSpacing.md))
             Column(modifier = Modifier.weight(1f)) {
@@ -1060,29 +1133,35 @@ private fun RecentlyClosedSection(
                     .padding(vertical = SkinkSpacing.xs),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    Icons.Rounded.History,
-                    contentDescription = null,
-                    modifier = Modifier.size(SkinkSizes.iconSm),
-                    tint = SkinkThemeTokens.semantic.mutedText
+                SiteFavicon(
+                    url = saved.url,
+                    title = saved.title,
+                    isPrivate = saved.isPrivate,
+                    size = 20.dp
                 )
                 Spacer(Modifier.width(SkinkSpacing.md))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         saved.title.ifBlank { hostOf(saved.url) },
                         style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         hostOf(saved.url),
                         style = MaterialTheme.typography.bodySmall,
-                        color = SkinkThemeTokens.semantic.mutedText,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Icon(Icons.Rounded.Add, contentDescription = "Reopen", modifier = Modifier.size(SkinkSizes.iconSm))
+                Icon(
+                    Icons.Rounded.Add,
+                    contentDescription = "Reopen",
+                    modifier = Modifier.size(SkinkSizes.iconSm),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Spacer(Modifier.width(SkinkSpacing.sm))
             }
         }
@@ -1095,14 +1174,18 @@ fun BrowserTabStrip(
     tabs: List<TabUiState>,
     activeTabId: String?,
     isPrivate: Boolean,
+    favicons: Map<String, android.graphics.Bitmap> = emptyMap(),
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
     onNewTab: () -> Unit,
-    onOpenSwitcher: () -> Unit
+    onOpenSwitcher: () -> Unit,
+    onMoveTab: (String, Int) -> Unit = { _, _ -> }
 ) {
     val chrome = ChromeThemeTokens.colors
+    val haptic = LocalHapticFeedback.current
     val activeIndex = tabs.indexOfFirst { it.id == activeTabId }
     val tabShape = remember { ChromeTabShape(cornerRadius = 10.dp) }
+    val dividerColor = MaterialTheme.colorScheme.outlineVariant
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -1111,6 +1194,8 @@ fun BrowserTabStrip(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .statusBarsPadding()
+                .displayCutoutPadding()
                 .height(40.dp)
                 .padding(top = 6.dp, start = 8.dp, end = 8.dp),
             verticalAlignment = Alignment.Bottom
@@ -1129,20 +1214,67 @@ fun BrowserTabStrip(
                         val active = tab.id == activeTabId
                         val interactionSource = remember(tab.id) { MutableInteractionSource() }
                         val hovered by interactionSource.collectIsHoveredAsState()
+                        val pressed by interactionSource.collectIsPressedAsState()
                         val showLeftDivider = !active && index > 0 && index - 1 != activeIndex
+                        val showTrailingDivider = !active && index == tabs.lastIndex
                         val groupColor = tab.groupName?.takeIf { it.isNotBlank() }?.let {
                             SkinkGroupColors.colorOf(tab.groupColor ?: org.skink.browser.data.TabGroupColor.BLUE)
                         }
+                        var titleOverflows by remember(tab.id, tab.title) { mutableStateOf(false) }
+                        val canReorder = !tab.id.startsWith("__internal__")
+                        var isDraggingTab by remember(tab.id) { mutableStateOf(false) }
+                        var tabDragOffsetX by remember(tab.id) { mutableStateOf(0f) }
+                        var tabWidthPx by remember(tab.id) { mutableStateOf(0f) }
 
                         Box(
                             modifier = Modifier
-                                .zIndex(if (active) 1f else 0f)
+                                .zIndex(when { isDraggingTab -> 2f; active -> 1f; else -> 0f })
                                 .height(34.dp)
                                 .widthIn(min = 96.dp, max = 240.dp)
+                                .onSizeChanged { tabWidthPx = it.width.toFloat() }
+                                .graphicsLayer {
+                                    translationX = tabDragOffsetX
+                                    scaleX = if (isDraggingTab) 1.03f else 1f
+                                    scaleY = if (isDraggingTab) 1.03f else 1f
+                                }
+                                .then(
+                                    if (!canReorder) Modifier
+                                    else Modifier.pointerInput(tab.id, tabWidthPx) {
+                                        detectDragGesturesAfterLongPress(
+                                            onDragStart = {
+                                                isDraggingTab = true
+                                                tabDragOffsetX = 0f
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            },
+                                            onDrag = { change, dragAmount ->
+                                                change.consume()
+                                                tabDragOffsetX += dragAmount.x
+                                                val stepPx = (tabWidthPx * 0.55f).coerceAtLeast(64f)
+                                                if (tabDragOffsetX >= stepPx) {
+                                                    onMoveTab(tab.id, 1)
+                                                    tabDragOffsetX -= stepPx
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                } else if (tabDragOffsetX <= -stepPx) {
+                                                    onMoveTab(tab.id, -1)
+                                                    tabDragOffsetX += stepPx
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                }
+                                            },
+                                            onDragEnd = {
+                                                isDraggingTab = false
+                                                tabDragOffsetX = 0f
+                                            },
+                                            onDragCancel = {
+                                                isDraggingTab = false
+                                                tabDragOffsetX = 0f
+                                            }
+                                        )
+                                    }
+                                )
                                 .then(
                                     if (active) {
                                         Modifier.background(chrome.activeTab, tabShape)
-                                    } else if (hovered) {
+                                    } else if (hovered || pressed) {
                                         Modifier
                                             .padding(horizontal = 4.dp)
                                             .clip(RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp))
@@ -1169,7 +1301,17 @@ fun BrowserTabStrip(
                                         .padding(start = 18.dp)
                                         .width(1.dp)
                                         .height(16.dp)
-                                        .background(chrome.tabDivider)
+                                        .background(dividerColor)
+                                )
+                            }
+                            if (showTrailingDivider) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .padding(end = 9.dp)
+                                        .width(1.dp)
+                                        .height(16.dp)
+                                        .background(dividerColor)
                                 )
                             }
                             Row(
@@ -1187,46 +1329,54 @@ fun BrowserTabStrip(
                                     )
                                     Spacer(Modifier.width(6.dp))
                                 } else {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(16.dp)
-                                            .clip(RoundedCornerShape(4.dp))
-                                            .background(
-                                                if (tab.isPrivate) chrome.omniboxFocusRing.copy(alpha = 0.22f)
-                                                else chrome.tabDivider.copy(alpha = 0.45f)
-                                            ),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        if (tab.isPrivate) {
-                                            Icon(
-                                                Icons.Rounded.VisibilityOff,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(11.dp),
-                                                tint = chrome.omniboxFocusRing
-                                            )
-                                        } else {
-                                            Text(
-                                                monogramForTab(tab),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = chrome.primaryText
-                                            )
-                                        }
-                                    }
+                                    SiteFavicon(
+                                        url = tab.url,
+                                        title = tab.title,
+                                        isPrivate = tab.isPrivate,
+                                        size = 16.dp,
+                                        cornerRadius = 4.dp
+                                    )
                                     Spacer(Modifier.width(6.dp))
                                 }
-                                Text(
-                                    text = tab.title.ifBlank { "New tab" },
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (active) chrome.primaryText else chrome.secondaryText,
-                                    fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .then(
+                                            if (titleOverflows) {
+                                                Modifier
+                                                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                                                    .drawWithContent {
+                                                        drawContent()
+                                                        val fadeWidth = 16.dp.toPx().coerceAtMost(size.width)
+                                                        drawRect(
+                                                            brush = Brush.horizontalGradient(
+                                                                colors = listOf(Color.Black, Color.Transparent),
+                                                                startX = size.width - fadeWidth,
+                                                                endX = size.width
+                                                            ),
+                                                            blendMode = BlendMode.DstIn
+                                                        )
+                                                    }
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
+                                ) {
+                                    Text(
+                                        text = tab.title.ifBlank { "New tab" },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (active) chrome.primaryText else chrome.secondaryText,
+                                        fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Clip,
+                                        onTextLayout = { titleOverflows = it.hasVisualOverflow }
+                                    )
+                                }
                                 Spacer(Modifier.width(4.dp))
                                 Box(
                                     modifier = Modifier
-                                        .size(20.dp)
+                                        .size(24.dp)
                                         .clip(CircleShape)
                                         .clickable { onCloseTab(tab.id) }
                                         .semantics { contentDescription = "Close ${tab.title}" },
@@ -1235,7 +1385,7 @@ fun BrowserTabStrip(
                                     Icon(
                                         if (tab.pinned) Icons.Rounded.Bookmark else Icons.Rounded.Close,
                                         contentDescription = null,
-                                        modifier = Modifier.size(14.dp),
+                                        modifier = Modifier.size(16.dp),
                                         tint = if (tab.pinned) chrome.omniboxFocusRing else chrome.iconTint
                                     )
                                 }
@@ -1255,13 +1405,20 @@ fun BrowserTabStrip(
                     }
                 }
                 Spacer(Modifier.width(6.dp))
+                val addInteraction = remember { MutableInteractionSource() }
+                val addHovered by addInteraction.collectIsHoveredAsState()
+                val addPressed by addInteraction.collectIsPressedAsState()
                 Box(
                     modifier = Modifier
                         .padding(bottom = 3.dp)
                         .size(28.dp)
                         .clip(CircleShape)
-                        .background(chrome.newTabButtonBg)
-                        .clickable(onClick = onNewTab)
+                        .background(if (addHovered || addPressed) chrome.tabHoverBg else Color.Transparent)
+                        .clickable(
+                            interactionSource = addInteraction,
+                            indication = null,
+                            onClick = onNewTab
+                        )
                         .semantics {
                             contentDescription = if (isPrivate) "New private tab" else "New tab"
                         },
@@ -1274,22 +1431,6 @@ fun BrowserTabStrip(
                         tint = chrome.iconTint
                     )
                 }
-            }
-            Box(
-                modifier = Modifier
-                    .padding(start = 4.dp, bottom = 3.dp)
-                    .size(28.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onOpenSwitcher)
-                    .semantics { contentDescription = "All tabs, ${tabs.size} open" },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.MoreVert,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                    tint = chrome.iconTint
-                )
             }
         }
     }

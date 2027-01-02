@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
@@ -122,6 +123,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Job
@@ -163,8 +165,8 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import org.skink.browser.ui.adaptive.InternalPages
 import org.skink.browser.ui.adaptive.rememberSkinkWindowInfo
-import org.skink.browser.ui.components.SkinkAppRail
 import org.skink.browser.ui.components.SkinkDomainText
 import org.skink.browser.ui.components.SkinkFullScreenScaffold
 import org.skink.browser.ui.components.SkinkKeyValueRow
@@ -174,6 +176,8 @@ import org.skink.browser.ui.components.UiStateKind
 import org.skink.browser.ui.screens.AddressSuggestionPanel
 import org.skink.browser.ui.screens.BookmarksScreen
 import org.skink.browser.ui.screens.BrowserMenuContent
+import org.skink.browser.ui.screens.DesktopOverflowMenuContent
+import org.skink.browser.ui.screens.DesktopOverflowMenuPopup
 import org.skink.browser.ui.screens.BrowserTabStrip
 import org.skink.browser.ui.screens.DownloadsScreen
 import org.skink.browser.ui.screens.ExtensionInstallDialog
@@ -190,8 +194,8 @@ import org.skink.browser.ui.screens.ReadingListOverlay
 import org.skink.browser.ui.screens.SettingsScreen
 import org.skink.browser.ui.screens.TabSwitcherScreen
 import org.skink.browser.ui.theme.ChromeThemeTokens
+import org.skink.browser.ui.theme.isDesktopTabletLayout
 import org.skink.browser.ui.theme.isPhoneLandscape
-import org.skink.browser.ui.theme.isTabletLayout
 import org.skink.browser.ui.theme.SkinkElevation
 import org.skink.browser.ui.theme.SkinkGroupColors
 import org.skink.browser.ui.theme.SkinkShapes
@@ -282,12 +286,17 @@ fun BrowserScreen(
     val activeIsPrivate = activeTab?.isPrivate == true
 
     var destination by remember { mutableStateOf(SkinkDestination.BROWSER) }
-    var sidePanelDestination by remember { mutableStateOf<SkinkDestination?>(null) }
+    var isDesktopTabletShell by remember { mutableStateOf(false) }
+    var omniboxLeftPx by remember { mutableFloatStateOf(0f) }
+    var omniboxBottomPx by remember { mutableFloatStateOf(0f) }
+    var omniboxWidthPx by remember { mutableStateOf(0) }
+    val extAnchorBounds = remember { androidx.compose.runtime.mutableStateMapOf<String, Triple<Float, Float, Float>>() }
+    var lastTriggeredExtId by remember { mutableStateOf<String?>(null) }
+    var toolbarBottomInWindow by remember { mutableStateOf(0) }
     val closeDestination: () -> Unit = {
-        if (sidePanelDestination != null) sidePanelDestination = null else destination = SkinkDestination.BROWSER
+        destination = SkinkDestination.BROWSER
     }
     val openInBrowser: () -> Unit = {
-        sidePanelDestination = null
         destination = SkinkDestination.BROWSER
     }
     var showTabSwitcher by remember { mutableStateOf(false) }
@@ -412,6 +421,9 @@ fun BrowserScreen(
 
     val openEditor: () -> Unit = {
         clipboardUrl = readClipboardUrl(context)
+        if (destination != SkinkDestination.BROWSER) {
+            urlInputState.setTextAndPlaceCursorAtEnd(InternalPages.urlFor(destination))
+        }
         isEditingAddress = true
     }
     val closeEditor: () -> Unit = {
@@ -423,7 +435,19 @@ fun BrowserScreen(
         if (input.isNotBlank()) {
             isEditingAddress = false
             focusManager.clearFocus()
-            tabManager.loadInput(input)
+            val internalDest = InternalPages.parseDestination(input)
+            when {
+                internalDest != null && internalDest != SkinkDestination.BROWSER -> {
+                    showTabSwitcher = false
+                    destination = internalDest
+                }
+                internalDest == SkinkDestination.BROWSER -> {
+                    showTabSwitcher = false
+                    destination = SkinkDestination.BROWSER
+                    tabManager.loadInActiveTab("about:blank")
+                }
+                else -> tabManager.loadInput(input)
+            }
             tabManager.clearSuggestions()
         }
     }
@@ -479,7 +503,7 @@ fun BrowserScreen(
         val action = resolveBrowserKeyboardShortcut(
             event = event,
             isCtrlOrMeta = event.isCtrlPressed || event.nativeKeyEvent.isMetaPressed,
-            sidePanelOpen = sidePanelDestination != null,
+            sidePanelOpen = false,
             browserDestination = destination == SkinkDestination.BROWSER,
             tabSwitcherOpen = showTabSwitcher,
             loading = activeTab?.isLoading == true,
@@ -491,7 +515,11 @@ fun BrowserScreen(
             BrowserKeyboardAction.OPEN_ADDRESS_EDITOR -> { openEditor(); true }
             BrowserKeyboardAction.NEW_TAB -> { tabManager.newTab(); openInBrowser(); true }
             BrowserKeyboardAction.NEW_PRIVATE_TAB -> { openPrivateNewTab(null); openInBrowser(); true }
-            BrowserKeyboardAction.CLOSE_TAB -> { activeTab?.let { tabManager.closeTab(it.id) }; true }
+            BrowserKeyboardAction.CLOSE_TAB -> {
+                if (destination != SkinkDestination.BROWSER) destination = SkinkDestination.BROWSER
+                else activeTab?.let { tabManager.closeTab(it.id) }
+                true
+            }
             BrowserKeyboardAction.REOPEN_CLOSED_TAB -> {
                 uiState.recentlyClosed.firstOrNull()?.let { reopenClosed(it) }
                 openInBrowser()
@@ -503,21 +531,18 @@ fun BrowserScreen(
             BrowserKeyboardAction.FIND_IN_PAGE -> { showFindBar = true; true }
             BrowserKeyboardAction.BOOKMARK_PAGE -> { toggleBookmarkWithUndo(); true }
             BrowserKeyboardAction.OPEN_DOWNLOADS -> {
-                destination = if (windowInfo.isTablet) SkinkDestination.BROWSER else SkinkDestination.DOWNLOADS
-                sidePanelDestination = if (windowInfo.isTablet) SkinkDestination.DOWNLOADS else null
+                destination = SkinkDestination.DOWNLOADS
                 true
             }
             BrowserKeyboardAction.OPEN_HISTORY -> {
-                destination = if (windowInfo.isTablet) SkinkDestination.BROWSER else SkinkDestination.HISTORY
-                sidePanelDestination = if (windowInfo.isTablet) SkinkDestination.HISTORY else null
+                destination = SkinkDestination.HISTORY
                 true
             }
             BrowserKeyboardAction.OPEN_SETTINGS -> {
-                destination = if (windowInfo.isTablet) SkinkDestination.BROWSER else SkinkDestination.SETTINGS
-                sidePanelDestination = if (windowInfo.isTablet) SkinkDestination.SETTINGS else null
+                destination = SkinkDestination.SETTINGS
                 true
             }
-            BrowserKeyboardAction.CLOSE_SIDE_PANEL -> { sidePanelDestination = null; true }
+            BrowserKeyboardAction.CLOSE_SIDE_PANEL -> { destination = SkinkDestination.BROWSER; true }
             BrowserKeyboardAction.GO_TO_BROWSER -> { destination = SkinkDestination.BROWSER; true }
             BrowserKeyboardAction.CLOSE_TAB_SWITCHER -> { showTabSwitcher = false; true }
             BrowserKeyboardAction.STOP_LOADING -> { tabManager.stop(); true }
@@ -666,7 +691,7 @@ fun BrowserScreen(
 
     val anyOverlayOpen = isEditingAddress || showTabSwitcher || showMenu || showPageInfo ||
         uiState.contextMenu != null || showReadingList || showPasswords || showFindBar ||
-        destination != SkinkDestination.BROWSER || sidePanelDestination != null || uiState.readerArticle != null
+        destination != SkinkDestination.BROWSER || uiState.readerArticle != null
     BackHandler(enabled = anyOverlayOpen) {
         when {
             isEditingAddress -> closeEditor()
@@ -685,12 +710,11 @@ fun BrowserScreen(
                 tabManager.closeReaderMode()
             }
             showTabSwitcher -> showTabSwitcher = false
-            sidePanelDestination != null -> sidePanelDestination = null
             destination != SkinkDestination.BROWSER -> openInBrowser()
         }
     }
 
-    val showBackForDestination = windowInfo.isCompact
+    val showBackForDestination = !isDesktopTabletShell
 
     val destinationPane: @Composable (SkinkDestination, () -> Unit) -> Unit = { target, onClose ->
         when (target) {
@@ -751,6 +775,7 @@ fun BrowserScreen(
                 onSetQueueConcurrency = { name, value -> downloadScheduler.setQueueConcurrency(name, value) },
                 onSetQueueEnabled = { name, enabled -> downloadScheduler.setQueueEnabled(name, enabled) },
                 showBack = showBackForDestination,
+                embedded = isDesktopTabletShell,
                 onUpdateDownload = { rec, req -> downloadEngine.enqueue(req.copy(existingId = rec.id)) },
                 onRenameDownload = { id, name -> downloadEngine.renameRecord(id, name) },
                 downloadLocation = resolvedDownloadLocation,
@@ -796,7 +821,8 @@ fun BrowserScreen(
                 onRemoveBookmark = { url -> tabManager.removeBookmark(url) },
                 onAddCurrentPage = toggleBookmarkWithUndo,
                 canAddCurrentPage = activeTab?.url?.startsWith("http") == true,
-                showBack = showBackForDestination
+                showBack = showBackForDestination,
+                embedded = isDesktopTabletShell
             )
 
             SkinkDestination.HISTORY -> HistoryScreen(
@@ -809,7 +835,8 @@ fun BrowserScreen(
                 onOpenInNewTab = { url -> openNormalNewTab(url) },
                 onRemoveHistory = { url -> tabManager.removeHistory(url) },
                 onClearHistory = { tabManager.clearHistory() },
-                showBack = showBackForDestination
+                showBack = showBackForDestination,
+                embedded = isDesktopTabletShell
             )
 
             SkinkDestination.EXTENSIONS -> ExtensionsScreen(
@@ -829,13 +856,16 @@ fun BrowserScreen(
                 onTriggerPopupById = { id, name -> extensionManager.triggerExtensionPopupById(id, name) },
                 onTogglePinned = { id, name -> extensionManager.togglePinned(id, name) },
                 onClearStatusMessage = { extensionManager.clearStatusMessage() },
-                showBack = showBackForDestination
+                showBack = showBackForDestination,
+                embedded = isDesktopTabletShell
             )
 
             SkinkDestination.FILES -> FilesScreen(
                 downloadTreeUri = settings.downloadTreeUri,
                 fallbackPath = resolvedDownloadLocation.fallbackPath,
-                onBack = onClose
+                onBack = onClose,
+                showBack = showBackForDestination,
+                embedded = isDesktopTabletShell
             )
 
             SkinkDestination.SETTINGS -> SettingsScreen(
@@ -859,7 +889,9 @@ fun BrowserScreen(
                 onUseAppDownloadFolder = onUseAppDownloadFolder,
                 onOpenDownloads = { destination = SkinkDestination.DOWNLOADS },
                 onOpenExtensions = { destination = SkinkDestination.EXTENSIONS },
-                onOpenPasswordsAndData = { showPasswords = true }
+                onOpenPasswordsAndData = { showPasswords = true },
+                showBack = showBackForDestination,
+                embedded = isDesktopTabletShell
             )
 
             SkinkDestination.BROWSER -> {
@@ -870,6 +902,7 @@ fun BrowserScreen(
                             activePrivate = activeIsPrivate,
                             windowInfo = windowInfo,
                             tabPreviews = uiState.tabPreviews,
+                            favicons = uiState.favicons,
                             onBack = { showTabSwitcher = false },
                             onSelectTab = { id ->
                                 val tab = uiState.tabs.firstOrNull { it.id == id }
@@ -908,7 +941,7 @@ fun BrowserScreen(
                     } else {
                         val chrome = ChromeThemeTokens.colors
                         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                            val isExpandedChrome = isTabletLayout(maxWidth)
+                            val isExpandedChrome = isDesktopTabletLayout(maxWidth)
                             val compactLandscape = isPhoneLandscape(maxWidth)
                             val chromeWindowInfo = if (isExpandedChrome && windowInfo.isCompact) {
                                 windowInfo.copy(widthClass = org.skink.browser.ui.adaptive.SkinkWidthClass.MEDIUM)
@@ -959,7 +992,8 @@ fun BrowserScreen(
                                                 .graphicsLayer {
                                                     translationX = (toolbarSwipeAccum * 0.35f).coerceIn(-48f, 48f)
                                                 }
-                                                .pointerInput(toolbarSwipeThresholdPx) {
+                                                .pointerInput(toolbarSwipeThresholdPx, isEditingAddress) {
+                                                    if (isEditingAddress) return@pointerInput
                                                     val velocityTracker = VelocityTracker()
                                                     detectHorizontalDragGestures(
                                                         onDragStart = {
@@ -1031,8 +1065,8 @@ fun BrowserScreen(
                                                 onReloadOrStop = { if (activeTab?.isLoading == true) tabManager.stop() else tabManager.reload() },
                                                 onHome = { tabManager.loadInActiveTab("about:blank") },
                                                 onBookmark = { toggleBookmarkWithUndo() },
-                                                onDownloads = { destination = SkinkDestination.DOWNLOADS; sidePanelDestination = if (isExpandedChrome) SkinkDestination.DOWNLOADS else null },
-                                                onExtensions = { destination = SkinkDestination.EXTENSIONS; sidePanelDestination = if (isExpandedChrome) SkinkDestination.EXTENSIONS else null },
+                                                onDownloads = { destination = SkinkDestination.DOWNLOADS },
+                                                onExtensions = { destination = SkinkDestination.EXTENSIONS },
                                                 onTabs = {
                                                     captureActiveTabPreview()
                                                     showTabSwitcher = true
@@ -1079,7 +1113,7 @@ fun BrowserScreen(
                                     .fillMaxSize()
                                     .nestedScroll(toolbarScrollConnection)
                                     .then(
-                                        if (uiState.isFullscreen) Modifier
+                                        if (uiState.isFullscreen || isDesktopTabletShell) Modifier
                                         else Modifier
                                             .statusBarsPadding()
                                             .navigationBarsPadding()
@@ -1090,7 +1124,7 @@ fun BrowserScreen(
                                 containerColor = MaterialTheme.colorScheme.background,
                                 topBar = {
                                     Column(modifier = Modifier.fillMaxWidth()) {
-                                        if (!uiState.isFullscreen && isExpandedChrome) {
+                                        if (!uiState.isFullscreen && isExpandedChrome && !isDesktopTabletShell) {
                                             BrowserTabStrip(
                                                 tabs = uiState.tabs.filter { it.isPrivate == activeIsPrivate },
                                                 activeTabId = uiState.activeTabId,
@@ -1121,7 +1155,7 @@ fun BrowserScreen(
                                                 }
                                             )
                                         }
-                                        if (!useBottomToolbar) toolbar()
+                                        if (!useBottomToolbar && !isDesktopTabletShell) toolbar()
                                     if (shouldShowBookmarksBar(windowInfo, settings, uiState.bookmarks)) {
                                         Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
                                             Row(
@@ -1240,7 +1274,7 @@ fun BrowserScreen(
                         if (editorQuery.isBlank()) emptyList()
                         else uiState.bookmarks.filter { it.title.contains(editorQuery, true) || it.url.contains(editorQuery, true) }.take(5)
                     }
-                    if (isEditingAddress) {
+                    if (isEditingAddress && !isDesktopTabletShell) {
                         val dockBottom = windowInfo.isCompact && settings.bottomToolbar
                         Box(
                             modifier = Modifier
@@ -1278,86 +1312,360 @@ fun BrowserScreen(
         }
     }
 
-    var sidePanelWidth by remember { mutableStateOf(SkinkSizes.sidePanelWidth) }
-    val density = LocalDensity.current
-    Box(modifier = Modifier.fillMaxSize().onPreviewKeyEvent(handleKeyboardShortcut)) {
-        if (windowInfo.isTablet) {
-            Row(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .background(MaterialTheme.colorScheme.surfaceContainer)
-                        .systemBarsPadding()
-                ) {
-                    SkinkAppRail(
-                        selected = sidePanelDestination ?: destination,
-                        onSelect = { dest ->
-                            if (dest == SkinkDestination.BROWSER) {
-                                sidePanelDestination = null
+    val currentZoomPercent = remember(activeTab, uiState.siteSettings, uiState.privateHostZoom, settings.textScalePercent) {
+        tabManager.zoomPercentForTab(activeTab)
+    }
+
+    val desktopOverflowMenu: @Composable () -> Unit = {
+        val fallback = extAnchorBounds["__fallback__"]
+        val fallbackRight = fallback?.first?.toInt() ?: 0
+        DesktopOverflowMenuPopup(
+            expanded = showMenu && isDesktopTabletShell,
+            onDismiss = { showMenu = false },
+            anchorRightInWindow = fallbackRight,
+            toolbarBottomInWindow = toolbarBottomInWindow
+        ) {
+            DesktopOverflowMenuContent(
+                isBookmarked = isBookmarked,
+                hasPage = destination == SkinkDestination.BROWSER && activeTab?.url?.let { it != "about:blank" } == true,
+                desktopMode = activeTab?.desktopMode == true,
+                enabledExtensionCount = extState.extensions.count { it.enabled },
+                zoomPercent = currentZoomPercent,
+                isFullscreen = uiState.isFullscreen,
+                onNewTab = {
+                    showMenu = false
+                    tabManager.newTab()
+                    openInBrowser()
+                },
+                onNewPrivateTab = {
+                    showMenu = false
+                    openPrivateNewTab(null)
+                },
+                onOpenDestination = { dest ->
+                    showMenu = false
+                    destination = dest
+                },
+                onOpenReadingList = {
+                    showMenu = false
+                    showReadingList = true
+                },
+                onOpenPasswords = {
+                    showMenu = false
+                    showPasswords = true
+                },
+                onToggleBookmark = {
+                    showMenu = false
+                    toggleBookmarkWithUndo()
+                },
+                onFindInPage = {
+                    showMenu = false
+                    showFindBar = true
+                },
+                onTranslate = {
+                    showMenu = false
+                    tabManager.translateCurrentPage()
+                },
+                onReaderView = {
+                    showMenu = false
+                    tabManager.openReaderMode()
+                },
+                onToggleDesktop = {
+                    showMenu = false
+                    tabManager.toggleDesktopMode()
+                },
+                onSaveSiteOffline = {
+                    showMenu = false
+                    startSiteGrab()
+                },
+                onSavePdf = {
+                    showMenu = false
+                    val pdf = File(context.cacheDir, "page_${System.currentTimeMillis()}.pdf")
+                    tabManager.saveCurrentPageAsPdf(pdf)
+                },
+                onPrint = {
+                    showMenu = false
+                    context.getSystemService(PrintManager::class.java)?.let { tabManager.printCurrentPage(it) }
+                },
+                onShare = {
+                    showMenu = false
+                    shareCurrentPage()
+                },
+                onAddHomeScreen = {
+                    showMenu = false
+                    tabManager.pinCurrentSiteToHomeScreen()
+                },
+                onPageInfo = {
+                    showMenu = false
+                    showPageInfo = true
+                },
+                onZoomChange = { percent ->
+                    tabManager.setPageZoomPercent(activeTab, percent)
+                },
+                onToggleFullscreen = {
+                    showMenu = false
+                    tabManager.toggleFullscreen()
+                }
+            )
+        }
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize().onPreviewKeyEvent(handleKeyboardShortcut)) {
+        val isDesktopTablet = isDesktopTabletLayout(maxWidth)
+        isDesktopTabletShell = isDesktopTablet
+        if (isDesktopTablet) {
+            val chrome = ChromeThemeTokens.colors
+            val chromeWindowInfo = windowInfo.copy(
+                widthClass = if (maxWidth >= 840.dp) org.skink.browser.ui.adaptive.SkinkWidthClass.EXPANDED
+                else org.skink.browser.ui.adaptive.SkinkWidthClass.MEDIUM
+            )
+            val baseTabs = uiState.tabs.filter { it.isPrivate == activeIsPrivate }
+            val internalTabId = if (destination != SkinkDestination.BROWSER) "__internal__${destination.name}" else null
+            val internalUrl = if (internalTabId != null) InternalPages.urlFor(destination) else ""
+            val stripTabs = if (internalTabId != null) {
+                baseTabs + org.skink.browser.browser.TabUiState(
+                    id = internalTabId,
+                    title = destination.label,
+                    url = internalUrl,
+                    isPrivate = activeIsPrivate
+                )
+            } else {
+                baseTabs
+            }
+            val displayTab = if (internalTabId != null) {
+                org.skink.browser.browser.TabUiState(
+                    id = internalTabId,
+                    title = destination.label,
+                    url = internalUrl,
+                    isPrivate = activeIsPrivate
+                )
+            } else {
+                activeTab
+            }
+
+            Surface(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .navigationBarsPadding()
+                    .imePadding(),
+                color = MaterialTheme.colorScheme.background,
+                contentColor = MaterialTheme.colorScheme.onBackground
+            ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                if (!uiState.isFullscreen) {
+                    BrowserTabStrip(
+                        tabs = stripTabs,
+                        activeTabId = internalTabId ?: uiState.activeTabId,
+                        isPrivate = activeIsPrivate,
+                        favicons = uiState.favicons,
+                        onSelectTab = { id ->
+                            if (id.startsWith("__internal__")) return@BrowserTabStrip
+                            val tab = uiState.tabs.firstOrNull { it.id == id }
+                            val action = {
+                                tabManager.selectTab(id)
+                                showTabSwitcher = false
+                                openInBrowser()
+                            }
+                            if (tab?.isPrivate == true && settings.biometricLockPrivateTabs && !uiState.privateTabsUnlocked) {
+                                onRequestPrivateUnlock { action() }
+                            } else {
+                                action()
+                            }
+                        },
+                        onCloseTab = { id ->
+                            if (id.startsWith("__internal__")) {
                                 destination = SkinkDestination.BROWSER
                             } else {
-                                sidePanelDestination = dest
+                                tabManager.closeTab(id)
                             }
-                            showTabSwitcher = false
-                            showMenu = false
-                            isEditingAddress = false
                         },
-                        compactHeight = windowInfo.isShort
-                    )
-                }
-                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    destinationPane(destination) { destination = SkinkDestination.BROWSER }
-                }
-                sidePanelDestination?.let { panelDestination ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .width(SkinkSpacing.dividerThickness)
-                            .background(SkinkThemeTokens.semantic.divider)
-                            .semantics { contentDescription = "Resize side panel" }
-                            .pointerInput(Unit) {
-                                detectHorizontalDragGestures { change, dragAmount ->
-                                    change.consume()
-                                    sidePanelWidth = (sidePanelWidth.value + dragAmount / density.density)
-                                        .coerceIn(SkinkSizes.sidePanelMinWidth.value, SkinkSizes.sidePanelMaxWidth.value)
-                                        .dp
-                                }
+                        onNewTab = {
+                            if (activeIsPrivate) {
+                                openPrivateNewTab(null)
+                            } else {
+                                tabManager.newTab()
+                                showTabSwitcher = false
+                                openInBrowser()
                             }
-                    )
-                    Surface(
-                        modifier = Modifier
-                            .width(sidePanelWidth)
-                            .fillMaxHeight()
-                            .systemBarsPadding(),
-                        color = MaterialTheme.colorScheme.surface,
-                        tonalElevation = SkinkElevation.subtle
-                    ) {
-                        Column(Modifier.fillMaxSize()) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(SkinkSpacing.xs),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = panelDestination.label,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                SkinkTouchIconButton(
-                                    icon = Icons.Rounded.Close,
-                                    contentDescription = "Close panel",
-                                    onClick = { sidePanelDestination = null }
-                                )
-                            }
-                            HorizontalDivider(color = SkinkThemeTokens.semantic.divider)
-                            Box(Modifier.weight(1f).fillMaxWidth()) {
-                                destinationPane(panelDestination) { sidePanelDestination = null }
+                        },
+                        onOpenSwitcher = {
+                            captureActiveTabPreview()
+                            showTabSwitcher = true
+                            destination = SkinkDestination.BROWSER
+                        },
+                        onMoveTab = { id, delta ->
+                            if (!id.startsWith("__internal__")) {
+                                tabManager.moveTab(id, delta)
                             }
                         }
+                    )
+                    BrowserToolbarContent(
+                        windowInfo = chromeWindowInfo,
+                        activeTab = displayTab,
+                        isBookmarked = isBookmarked,
+                        tabCount = uiState.tabs.size,
+                        settings = settings,
+                        onBack = {
+                            if (destination != SkinkDestination.BROWSER) {
+                                destination = SkinkDestination.BROWSER
+                            } else if (!tabManager.goBack()) {
+                                openInBrowser()
+                            }
+                        },
+                        onForward = { if (destination == SkinkDestination.BROWSER) tabManager.goForward() },
+                        onOpenEditor = openEditor,
+                        onReloadOrStop = {
+                            if (destination == SkinkDestination.BROWSER) {
+                                if (activeTab?.isLoading == true) tabManager.stop() else tabManager.reload()
+                            }
+                        },
+                        onHome = {
+                            openInBrowser()
+                            tabManager.loadInActiveTab("about:blank")
+                        },
+                        onBookmark = { if (destination == SkinkDestination.BROWSER) toggleBookmarkWithUndo() },
+                        onDownloads = { destination = SkinkDestination.DOWNLOADS },
+                        onExtensions = { destination = SkinkDestination.EXTENSIONS },
+                        onTabs = {
+                            captureActiveTabPreview()
+                            showTabSwitcher = true
+                            openInBrowser()
+                        },
+                        onShortcut = {},
+                        onMore = { showMenu = true },
+                        extActions = extState.actions.filter { it.extensionId in extState.pinnedIds },
+                        onTriggerExtensionAction = {
+                            lastTriggeredExtId = it.extensionId
+                            extensionManager.triggerAction(it)
+                        },
+                        isOmniboxFocused = isEditingAddress,
+                        isCompactLandscape = false,
+                        overflowMenu = null,
+                        urlInputState = urlInputState,
+                        onSubmitAddress = submitAddress,
+                        onVoiceSearch = onVoiceSearch,
+                        onOmniboxBoundsChanged = { left, bottom, width ->
+                            omniboxLeftPx = left
+                            omniboxBottomPx = bottom
+                            omniboxWidthPx = width
+                        },
+                        onExtensionAnchorBoundsChanged = { key, right, bottom, centerX ->
+                            extAnchorBounds[key] = Triple(right, bottom, centerX)
+                        },
+                        onToolbarBottomChanged = { bottom ->
+                            toolbarBottomInWindow = bottom
+                        }
+                    )
+                    if (destination == SkinkDestination.BROWSER && activeTab?.isLoading == true) {
+                        LinearProgressIndicator(
+                            progress = { activeTab.progress / 100f },
+                            color = chrome.progressIndicator,
+                            trackColor = chrome.progressTrack,
+                            modifier = Modifier.fillMaxWidth().height(2.dp)
+                        )
+                    } else {
+                        HorizontalDivider(color = chrome.tabDivider.copy(alpha = 0.5f))
+                    }
+                }
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    destinationPane(destination) { destination = SkinkDestination.BROWSER }
+                }
+            }
+            if (isEditingAddress) {
+                val density = LocalDensity.current
+                val editorQuery = urlInputState.text.toString()
+                val editorHistoryMatches = remember(editorQuery, uiState.history) {
+                    if (editorQuery.isBlank()) emptyList()
+                    else uiState.history.filter { it.title.contains(editorQuery, true) || it.url.contains(editorQuery, true) }.take(5)
+                }
+                val editorBookmarkMatches = remember(editorQuery, uiState.bookmarks) {
+                    if (editorQuery.isBlank()) emptyList()
+                    else uiState.bookmarks.filter { it.title.contains(editorQuery, true) || it.url.contains(editorQuery, true) }.take(5)
+                }
+                val editorTabMatches = remember(editorQuery, uiState.tabs) {
+                    if (editorQuery.isBlank()) emptyList()
+                    else uiState.tabs.filter {
+                        it.url != "about:blank" &&
+                            (it.title.contains(editorQuery, true) || it.url.contains(editorQuery, true))
+                    }.take(4)
+                }
+                val editorInternalMatches = remember(editorQuery) {
+                    val all = listOf(
+                        "Settings" to "about:settings",
+                        "Downloads" to "about:downloads",
+                        "Bookmarks" to "about:bookmarks",
+                        "History" to "about:history",
+                        "Extensions" to "about:extensions",
+                        "Files" to "about:files",
+                        "New tab" to "about:newtab"
+                    )
+                    if (editorQuery.isBlank()) emptyList()
+                    else all.filter { (t, u) ->
+                        t.contains(editorQuery, true) || u.contains(editorQuery, true)
+                    }
+                }
+                LaunchedEffect(editorQuery) {
+                    if (editorQuery.isBlank()) tabManager.clearSuggestions()
+                    else tabManager.fetchSearchSuggestions(editorQuery)
+                }
+                val topOffsetPx = if (toolbarBottomInWindow > 0) toolbarBottomInWindow else omniboxBottomPx.toInt()
+                val topOffsetDp = with(density) { topOffsetPx.toDp() }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(top = topOffsetDp)
+                        .clickable(
+                            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                            indication = null,
+                            onClick = closeEditor
+                        )
+                ) {
+                    val dropdownWidth = with(density) { omniboxWidthPx.toDp() }.coerceAtLeast(280.dp)
+                    Surface(
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        shadowElevation = 8.dp,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .offset { IntOffset(omniboxLeftPx.toInt(), 0) }
+                            .width(dropdownWidth)
+                            .heightIn(max = 380.dp)
+                            .clickable(
+                                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                indication = null,
+                                enabled = true,
+                                onClick = {}
+                            )
+                    ) {
+                        AddressSuggestionPanel(
+                            query = editorQuery,
+                            suggestions = uiState.suggestions,
+                            historyMatches = editorHistoryMatches,
+                            bookmarkMatches = editorBookmarkMatches,
+                            openTabMatches = editorTabMatches,
+                            internalMatches = editorInternalMatches,
+                            clipboardUrl = clipboardUrl,
+                            searchEngines = settings.customSearchEngines,
+                            currentTemplate = settings.searchEngineTemplate,
+                            onSelectEngine = { engine ->
+                                tabManager.updateSettings { it.copy(searchEngineTemplate = engine.template) }
+                            },
+                            onOpenUrl = { url -> submitAddress(url) },
+                            onSearchQuery = { q -> submitAddress(q) },
+                            onDismiss = closeEditor
+                        )
                     }
                 }
             }
+            }
         } else {
-            destinationPane(destination) { destination = SkinkDestination.BROWSER }
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.background,
+                contentColor = MaterialTheme.colorScheme.onBackground
+            ) {
+                destinationPane(destination) { destination = SkinkDestination.BROWSER }
+            }
         }
     }
 
@@ -1426,11 +1734,19 @@ fun BrowserScreen(
 
     extState.pendingPrompt?.let { prompt -> ExtensionInstallDialog(prompt) }
 
+    if (showMenu && isDesktopTabletShell) {
+        desktopOverflowMenu()
+    }
+
     extState.activePopupSession?.let { popupSession ->
+        val anchor = lastTriggeredExtId?.let { extAnchorBounds[it] } ?: extAnchorBounds["__fallback__"]
+        val resolvedBottom = if (toolbarBottomInWindow > 0) toolbarBottomInWindow.toFloat() else anchor?.second
         ExtensionPopupDialog(
             title = extState.activePopupTitle,
             session = popupSession,
-            onClose = { extensionManager.closePopup() }
+            onClose = { extensionManager.closePopup() },
+            anchorRightPx = anchor?.first,
+            anchorBottomPx = resolvedBottom
         )
     }
 
@@ -1639,7 +1955,7 @@ fun BrowserScreen(
         )
     }
 
-    if (showMenu) {
+    if (showMenu && !isDesktopTabletShell) {
         ModalBottomSheet(
             onDismissRequest = { showMenu = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = windowInfo.isLandscape)
@@ -1720,6 +2036,15 @@ fun BrowserScreen(
                 onPageInfo = {
                     showMenu = false
                     showPageInfo = true
+                },
+                zoomPercent = currentZoomPercent,
+                isFullscreen = uiState.isFullscreen,
+                onZoomChange = { percent ->
+                    tabManager.setPageZoomPercent(activeTab, percent)
+                },
+                onToggleFullscreen = {
+                    showMenu = false
+                    tabManager.toggleFullscreen()
                 }
             )
         }
@@ -1745,10 +2070,13 @@ fun BrowserScreen(
                     tab = activeTab,
                     siteSetting = siteSetting,
                     effectiveBlockAutoplay = siteSetting?.blockAutoplay ?: settings.blockAutoplay,
-                    effectiveTrackingProtection = siteSetting?.trackingProtection ?: settings.trackingProtectionEnabled,
+                    effectiveTrackingProtection = tabManager.isTrackingProtectionEnabledForTab(activeTab),
                     onToggleDesktopMode = { tabManager.toggleDesktopMode() },
                     onCopyUrl = {
                         activeTab?.url?.let { copyPlainText(context, "Page address", it) }
+                    },
+                    onToggleTrackingProtection = { enabled ->
+                        tabManager.setTrackingProtectionForTabHost(activeTab, enabled)
                     }
                 )
             }

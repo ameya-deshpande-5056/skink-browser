@@ -1,5 +1,6 @@
 package org.skink.browser.ui.screens
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -16,8 +17,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
@@ -44,7 +48,11 @@ import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FindInPage
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Link
@@ -67,16 +75,22 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -87,11 +101,19 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
+import kotlin.math.roundToInt
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 import org.skink.browser.browser.PageContextElement
@@ -110,6 +132,7 @@ import org.skink.browser.ui.adaptive.SkinkWindowInfo
 import org.skink.browser.ui.components.SkinkDownloadStatusBadge
 import org.skink.browser.ui.components.SkinkKeyValueRow
 import org.skink.browser.ui.components.SkinkListRow
+import org.skink.browser.ui.components.SiteFavicon
 import org.skink.browser.ui.components.SkinkMonogram
 import org.skink.browser.ui.components.SkinkProgressBar
 import org.skink.browser.ui.components.SkinkSectionDivider
@@ -122,7 +145,7 @@ import org.skink.browser.ui.components.formatPercent
 import org.skink.browser.ui.components.formatSpeed
 import org.skink.browser.ui.components.hostOf
 import org.skink.browser.ui.theme.ChromeThemeTokens
-import org.skink.browser.ui.theme.isTabletLayout
+import org.skink.browser.ui.theme.isDesktopTabletLayout
 import org.skink.browser.ui.theme.SkinkElevation
 import org.skink.browser.ui.theme.SkinkPillShape
 import org.skink.browser.ui.theme.SkinkShapes
@@ -150,6 +173,8 @@ fun NewTabPage(
     onReopen: (SavedTab) -> Unit,
     onEditShortcuts: () -> Unit
 ) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isDesktopTablet = isDesktopTabletLayout(maxWidth)
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -158,12 +183,13 @@ fun NewTabPage(
     ) {
         Column(
             modifier = Modifier
-                .widthIn(max = SkinkSizes.readableContentMaxWidth)
+                .widthIn(max = if (isDesktopTablet) 960.dp else SkinkSizes.readableContentMaxWidth)
                 .fillMaxWidth()
                 .padding(horizontal = SkinkSpacing.xl, vertical = SkinkSpacing.xl),
+            horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(SkinkSpacing.lg)
         ) {
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(if (isDesktopTablet) 48.dp else 20.dp))
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -172,7 +198,7 @@ fun NewTabPage(
                 Text(
                     text = "Skink",
                     style = MaterialTheme.typography.headlineMedium.copy(
-                        fontSize = 28.sp,
+                        fontSize = if (isDesktopTablet) 36.sp else 28.sp,
                         fontWeight = FontWeight.Medium
                     ),
                     color = MaterialTheme.colorScheme.onBackground,
@@ -187,9 +213,10 @@ fun NewTabPage(
                 }
             }
 
-            // Full-width borderless 52.dp pill search bar
+            // Full-width borderless 52.dp pill search bar (560.dp max width on desktop tablet)
             Surface(
                 modifier = Modifier
+                    .then(if (isDesktopTablet) Modifier.widthIn(max = 560.dp) else Modifier)
                     .fillMaxWidth()
                     .height(52.dp)
                     .clip(SkinkPillShape)
@@ -285,7 +312,13 @@ fun NewTabPage(
                                                     .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                                                 contentAlignment = Alignment.Center
                                             ) {
-                                                SkinkMonogram(title = label, url = url)
+                                                SiteFavicon(
+                                                    url = url,
+                                                    title = label,
+                                                    isPrivate = isPrivate,
+                                                    size = 24.dp,
+                                                    cornerRadius = 6.dp
+                                                )
                                             }
                                             Text(
                                                 text = label,
@@ -408,12 +441,38 @@ fun NewTabPage(
                         ) {
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 ntpClosed.forEachIndexed { index, saved ->
-                                    SkinkListRow(
-                                        title = saved.title.ifBlank { hostOf(saved.url) },
-                                        subtitle = hostOf(saved.url),
-                                        leadingIcon = Icons.Rounded.History,
-                                        onClick = { onReopen(saved) }
-                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                                            .clickable { onReopen(saved) }
+                                            .padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.sm),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        SiteFavicon(
+                                            url = saved.url,
+                                            title = saved.title,
+                                            isPrivate = saved.isPrivate,
+                                            size = 20.dp
+                                        )
+                                        Spacer(Modifier.width(SkinkSpacing.md))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = saved.title.ifBlank { hostOf(saved.url) },
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = hostOf(saved.url),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
                                     if (index < ntpClosed.lastIndex) {
                                         HorizontalDivider(
                                             thickness = 1.dp,
@@ -428,25 +487,36 @@ fun NewTabPage(
                 }
             }
 
-            if (windowInfo.isExpandedWidth) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(SkinkSpacing.xl)
+            if (isDesktopTablet) {
+                Column(
+                    modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(SkinkSpacing.lg)
                 ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(SkinkSpacing.lg)
+                    favouritesSection()
+                }
+                Column(
+                    modifier = Modifier.widthIn(max = 960.dp).fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(SkinkSpacing.lg)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(SkinkSpacing.xl)
                     ) {
-                        favouritesSection()
-                        frequentSection()
-                        closedSection()
-                    }
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(SkinkSpacing.lg)
-                    ) {
-                        downloadsSection()
-                        bookmarksSection()
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(SkinkSpacing.lg)
+                        ) {
+                            frequentSection()
+                            closedSection()
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(SkinkSpacing.lg)
+                        ) {
+                            downloadsSection()
+                            bookmarksSection()
+                        }
                     }
                 }
             } else {
@@ -475,6 +545,7 @@ fun NewTabPage(
             }
         }
     }
+    }
 }
 
 @Composable
@@ -489,7 +560,9 @@ fun AddressSuggestionPanel(
     onSelectEngine: (SearchEngineEntry) -> Unit,
     onOpenUrl: (String) -> Unit,
     onSearchQuery: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    openTabMatches: List<TabUiState> = emptyList(),
+    internalMatches: List<Pair<String, String>> = emptyList()
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -531,17 +604,22 @@ fun AddressSuggestionPanel(
                                 color = if (selected) MaterialTheme.colorScheme.primaryContainer
                                 else MaterialTheme.colorScheme.surfaceContainerHigh,
                                 modifier = Modifier
+                                    .height(32.dp)
                                     .clip(SkinkPillShape)
                                     .clickable { onSelectEngine(engine) }
-                                    .sizeIn(minHeight = SkinkSpacing.touchTargetMin)
                             ) {
-                                Text(
-                                    text = engine.name,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
-                                    else MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.padding(horizontal = SkinkSpacing.lg, vertical = SkinkSpacing.sm)
-                                )
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 14.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = engine.name,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+                                        else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1
+                                    )
+                                }
                             }
                         }
                     }
@@ -566,6 +644,30 @@ fun AddressSuggestionPanel(
                             subtitle = null,
                             icon = Icons.Rounded.Search,
                             onClick = { onDismiss(); onSearchQuery(suggestion) }
+                        )
+                    }
+                }
+
+                if (internalMatches.isNotEmpty()) {
+                    SuggestionHeader("Skink pages")
+                    internalMatches.forEach { (title, url) ->
+                        SuggestionRow(
+                            title = title,
+                            subtitle = url,
+                            icon = Icons.Rounded.Link,
+                            onClick = { onDismiss(); onOpenUrl(url) }
+                        )
+                    }
+                }
+
+                if (openTabMatches.isNotEmpty()) {
+                    SuggestionHeader("Open tabs")
+                    openTabMatches.forEach { tab ->
+                        SuggestionRow(
+                            title = tab.title.ifBlank { hostOf(tab.url) },
+                            subtitle = tab.url,
+                            icon = Icons.Rounded.DesktopWindows,
+                            onClick = { onDismiss(); onOpenUrl(tab.url) }
                         )
                     }
                 }
@@ -730,7 +832,11 @@ fun BrowserMenuContent(
     onSavePdf: () -> Unit,
     onPrint: () -> Unit,
     onAddHomeScreen: () -> Unit,
-    onPageInfo: () -> Unit
+    onPageInfo: () -> Unit,
+    zoomPercent: Int = 100,
+    isFullscreen: Boolean = false,
+    onZoomChange: (Int) -> Unit = {},
+    onToggleFullscreen: () -> Unit = {}
 ) {
     Column(
         modifier = Modifier
@@ -810,6 +916,7 @@ fun BrowserMenuContent(
                 onOpenDestination(SkinkDestination.BOOKMARKS)
             })
             MenuRow(Icons.Rounded.History, "History", onClick = { onOpenDestination(SkinkDestination.HISTORY) })
+            MenuRow(Icons.Rounded.Folder, "Files", onClick = { onOpenDestination(SkinkDestination.FILES) })
             MenuRow(Icons.AutoMirrored.Rounded.MenuBook, "Reading list", onClick = onOpenReadingList)
             MenuRow(Icons.Rounded.Extension, "Extensions", trailing = extensionCount.takeIf { it > 0 }?.toString(), onClick = {
                 onOpenDestination(SkinkDestination.EXTENSIONS)
@@ -817,8 +924,364 @@ fun BrowserMenuContent(
             MenuRow(Icons.Rounded.Lock, "Passwords", onClick = onOpenPasswords)
 
             SkinkSectionDivider()
+            PageZoomMenuSection(
+                zoomPercent = zoomPercent,
+                isFullscreen = isFullscreen,
+                onZoomChange = onZoomChange,
+                onToggleFullscreen = onToggleFullscreen
+            )
+            SkinkSectionDivider()
             MenuRow(Icons.Rounded.Settings, "Settings", onClick = { onOpenDestination(SkinkDestination.SETTINGS) })
         }
+    }
+}
+
+@Composable
+fun DesktopOverflowMenuContent(
+    isBookmarked: Boolean,
+    hasPage: Boolean,
+    desktopMode: Boolean,
+    enabledExtensionCount: Int,
+    zoomPercent: Int,
+    isFullscreen: Boolean,
+    onNewTab: () -> Unit,
+    onNewPrivateTab: () -> Unit,
+    onOpenDestination: (SkinkDestination) -> Unit,
+    onOpenReadingList: () -> Unit,
+    onOpenPasswords: () -> Unit,
+    onToggleBookmark: () -> Unit,
+    onFindInPage: () -> Unit,
+    onTranslate: () -> Unit,
+    onReaderView: () -> Unit,
+    onToggleDesktop: () -> Unit,
+    onSaveSiteOffline: () -> Unit,
+    onSavePdf: () -> Unit,
+    onPrint: () -> Unit,
+    onShare: () -> Unit,
+    onAddHomeScreen: () -> Unit,
+    onPageInfo: () -> Unit,
+    onZoomChange: (Int) -> Unit,
+    onToggleFullscreen: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .width(280.dp)
+            .padding(vertical = 6.dp)
+    ) {
+        // Section 1 — Tabs
+        DesktopMenuItem(
+            icon = Icons.Rounded.Add,
+            label = "New tab",
+            shortcut = "Ctrl+T",
+            onClick = onNewTab
+        )
+        DesktopMenuItem(
+            icon = Icons.Rounded.VisibilityOff,
+            label = "New private tab",
+            shortcut = "Ctrl+Shift+N",
+            onClick = onNewPrivateTab
+        )
+
+        DesktopMenuDivider()
+
+        // Section 2 — Library
+        DesktopMenuItem(
+            icon = Icons.Rounded.Bookmark,
+            label = "Bookmarks",
+            onClick = { onOpenDestination(SkinkDestination.BOOKMARKS) }
+        )
+        DesktopMenuItem(
+            icon = Icons.Rounded.History,
+            label = "History",
+            shortcut = "Ctrl+H",
+            onClick = { onOpenDestination(SkinkDestination.HISTORY) }
+        )
+        DesktopMenuItem(
+            icon = Icons.Rounded.Download,
+            label = "Downloads",
+            shortcut = "Ctrl+J",
+            onClick = { onOpenDestination(SkinkDestination.DOWNLOADS) }
+        )
+        DesktopMenuItem(
+            icon = Icons.Rounded.Folder,
+            label = "Files",
+            onClick = { onOpenDestination(SkinkDestination.FILES) }
+        )
+        DesktopMenuItem(
+            icon = Icons.AutoMirrored.Rounded.MenuBook,
+            label = "Reading list",
+            onClick = onOpenReadingList
+        )
+        DesktopMenuItem(
+            icon = Icons.Rounded.Extension,
+            label = "Extensions",
+            trailing = enabledExtensionCount.takeIf { it > 0 }?.toString(),
+            onClick = { onOpenDestination(SkinkDestination.EXTENSIONS) }
+        )
+        DesktopMenuItem(
+            icon = Icons.Rounded.Lock,
+            label = "Passwords",
+            onClick = onOpenPasswords
+        )
+
+        DesktopMenuDivider()
+
+        // Section 3 — Page tools
+        DesktopMenuItem(
+            icon = if (isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+            label = "Bookmark page",
+            shortcut = "Ctrl+D",
+            enabled = hasPage,
+            onClick = onToggleBookmark
+        )
+        DesktopMenuItem(
+            icon = Icons.Rounded.FindInPage,
+            label = "Find in page",
+            shortcut = "Ctrl+F",
+            enabled = hasPage,
+            onClick = onFindInPage
+        )
+        DesktopMenuItem(
+            icon = Icons.Rounded.Translate,
+            label = "Translate page",
+            enabled = hasPage,
+            onClick = onTranslate
+        )
+        DesktopMenuItem(
+            icon = Icons.AutoMirrored.Rounded.MenuBook,
+            label = "Reader view",
+            enabled = hasPage,
+            onClick = onReaderView
+        )
+        DesktopMenuItem(
+            icon = Icons.Rounded.DesktopWindows,
+            label = "Desktop site",
+            trailing = if (desktopMode) "On" else "Off",
+            enabled = hasPage,
+            onClick = onToggleDesktop
+        )
+        DesktopMenuItem(
+            icon = Icons.Rounded.Download,
+            label = "Save site offline",
+            enabled = hasPage,
+            onClick = onSaveSiteOffline
+        )
+        DesktopMenuItem(
+            icon = Icons.Rounded.PictureAsPdf,
+            label = "Save as PDF",
+            enabled = hasPage,
+            onClick = onSavePdf
+        )
+        DesktopMenuItem(
+            icon = Icons.Rounded.Print,
+            label = "Print",
+            enabled = hasPage,
+            onClick = onPrint
+        )
+        DesktopMenuItem(
+            icon = Icons.Rounded.Share,
+            label = "Share",
+            enabled = hasPage,
+            onClick = onShare
+        )
+        DesktopMenuItem(
+            icon = Icons.Rounded.Home,
+            label = "Add to home screen",
+            enabled = hasPage,
+            onClick = onAddHomeScreen
+        )
+        DesktopMenuItem(
+            icon = Icons.Rounded.Info,
+            label = "Page information",
+            enabled = hasPage,
+            onClick = onPageInfo
+        )
+
+        DesktopMenuDivider()
+
+        // Section 4 — Inline Page Zoom
+        PageZoomMenuSection(
+            zoomPercent = zoomPercent,
+            isFullscreen = isFullscreen,
+            onZoomChange = onZoomChange,
+            onToggleFullscreen = onToggleFullscreen
+        )
+
+        DesktopMenuDivider()
+
+        // Section 5 — Footer
+        DesktopMenuItem(
+            icon = Icons.Rounded.Settings,
+            label = "Settings",
+            shortcut = "Ctrl+,",
+            onClick = { onOpenDestination(SkinkDestination.SETTINGS) }
+        )
+    }
+}
+
+@Composable
+private fun DesktopMenuDivider() {
+    HorizontalDivider(
+        thickness = 1.dp,
+        color = MaterialTheme.colorScheme.outlineVariant,
+        modifier = Modifier.padding(vertical = 4.dp)
+    )
+}
+
+@Composable
+private fun DesktopMenuItem(
+    icon: ImageVector,
+    label: String,
+    shortcut: String? = null,
+    trailing: String? = null,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    val labelColor = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+    val iconColor = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 38.dp)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+            tint = iconColor
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+            color = labelColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        if (trailing != null) {
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = trailing,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 12.sp,
+                    fontFeatureSettings = "tnum"
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+        } else if (shortcut != null) {
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = shortcut,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+fun PageZoomMenuSection(
+    zoomPercent: Int,
+    isFullscreen: Boolean,
+    onZoomChange: (Int) -> Unit,
+    onToggleFullscreen: () -> Unit
+) {
+    val clamped = zoomPercent.coerceIn(50, 200)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Zoom",
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f)
+            )
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .clickable(enabled = clamped > 50) { onZoomChange((clamped - 5).coerceAtLeast(50)) }
+                    .semantics { contentDescription = "Zoom out" },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Remove,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = if (clamped > 50) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                )
+            }
+            Text(
+                text = "$clamped%",
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    fontFeatureSettings = "tnum"
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { onZoomChange(100) }
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                    .semantics { contentDescription = "Reset zoom to 100%" }
+            )
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .clickable(enabled = clamped < 200) { onZoomChange((clamped + 5).coerceAtMost(200)) }
+                    .semantics { contentDescription = "Zoom in" },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = if (clamped < 200) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onToggleFullscreen)
+                    .semantics { contentDescription = if (isFullscreen) "Exit fullscreen" else "Enter fullscreen" },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Slider(
+            value = clamped.toFloat(),
+            onValueChange = { raw ->
+                val snapped = ((raw.toInt() + 2) / 5) * 5
+                onZoomChange(snapped.coerceIn(50, 200))
+            },
+            valueRange = 50f..200f,
+            steps = 29,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(28.dp)
+                .semantics { contentDescription = "Page zoom slider" }
+        )
     }
 }
 
@@ -903,7 +1366,8 @@ fun PageInfoContent(
     effectiveBlockAutoplay: Boolean,
     effectiveTrackingProtection: Boolean,
     onToggleDesktopMode: () -> Unit,
-    onCopyUrl: () -> Unit
+    onCopyUrl: () -> Unit,
+    onToggleTrackingProtection: ((Boolean) -> Unit)? = null
 ) {
     Column(
         modifier = Modifier
@@ -1002,10 +1466,19 @@ fun PageInfoContent(
                 "Autoplay",
                 if (effectiveBlockAutoplay) "Blocked on this site" else "Allowed on this site"
             )
-            SkinkKeyValueRow(
-                "Tracking protection",
-                if (effectiveTrackingProtection) "Enabled for this site" else "Off for this site"
-            )
+            if (onToggleTrackingProtection != null && (url.startsWith("http://") || url.startsWith("https://"))) {
+                SkinkSettingSwitchRow(
+                    title = "Tracking protection for this site",
+                    subtitle = if (effectiveTrackingProtection) "Enabled — turn off if this site breaks" else "Off for this site",
+                    checked = effectiveTrackingProtection,
+                    onCheckedChange = { onToggleTrackingProtection(it) }
+                )
+            } else {
+                SkinkKeyValueRow(
+                    "Tracking protection",
+                    if (effectiveTrackingProtection) "Enabled for this site" else "Off for this site"
+                )
+            }
             if (tab?.isPrivate == true) {
                 SkinkSectionDivider()
                 Text(
@@ -1332,99 +1805,170 @@ private fun PermissionRow(permission: String) {
     }
 }
 
+/**
+ * Positions desktop tablet popovers strictly below the toolbar bottom edge in window
+ * coordinates without ever flipping upward over the omnibox or tab strip, and computes
+ * the available height directly from the real `windowSize.height`.
+ */
+class BelowToolbarPopupPositionProvider(
+    private val anchorRightInWindow: Int,
+    private val toolbarBottomInWindow: Int,
+    private val gapPx: Int,
+    private val marginPx: Int,
+    private val navBarBottomPx: Int = 0,
+    private val bottomMarginPx: Int = marginPx,
+    private val minHeightPx: Int = 0,
+    private val onMaxHeightChanged: (Int) -> Unit = {}
+) : PopupPositionProvider {
+    var maxPopupHeightPx: Int = minHeightPx
+        private set
+
+    override fun calculatePosition(
+        anchorBounds: IntRect,
+        windowSize: IntSize,
+        layoutDirection: LayoutDirection,
+        popupContentSize: IntSize
+    ): IntOffset {
+        val x = (anchorRightInWindow - popupContentSize.width)
+            .coerceIn(marginPx, (windowSize.width - popupContentSize.width - marginPx).coerceAtLeast(marginPx))
+        val y = toolbarBottomInWindow + gapPx
+        maxPopupHeightPx = (windowSize.height - y - navBarBottomPx - bottomMarginPx).coerceAtLeast(minHeightPx)
+        onMaxHeightChanged(maxPopupHeightPx)
+        return IntOffset(x, y)
+    }
+}
+
+@Composable
+fun DesktopOverflowMenuPopup(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    anchorRightInWindow: Int,
+    toolbarBottomInWindow: Int,
+    content: @Composable () -> Unit
+) {
+    if (!expanded) return
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val navBarBottomPx = WindowInsets.navigationBars.getBottom(density)
+    val gapPx = with(density) { 4.dp.roundToPx() }
+    val marginPx = with(density) { 8.dp.roundToPx() }
+    val bottomMarginPx = with(density) { 12.dp.roundToPx() }
+    val minHeightPx = with(density) { 360.dp.roundToPx() }
+    val windowHeightFallbackPx = with(density) {
+        androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp.roundToPx()
+    }
+    var maxPopupHeightPx by remember(toolbarBottomInWindow, navBarBottomPx) {
+        mutableIntStateOf(
+            (windowHeightFallbackPx - (toolbarBottomInWindow + gapPx) - navBarBottomPx - bottomMarginPx)
+                .coerceAtLeast(minHeightPx)
+        )
+    }
+    val maxPopupHeight = with(density) { maxPopupHeightPx.toDp() }
+    val provider = remember(anchorRightInWindow, toolbarBottomInWindow, gapPx, marginPx, navBarBottomPx, bottomMarginPx, minHeightPx) {
+        BelowToolbarPopupPositionProvider(
+            anchorRightInWindow = anchorRightInWindow,
+            toolbarBottomInWindow = toolbarBottomInWindow,
+            gapPx = gapPx,
+            marginPx = marginPx,
+            navBarBottomPx = navBarBottomPx,
+            bottomMarginPx = bottomMarginPx,
+            minHeightPx = minHeightPx,
+            onMaxHeightChanged = { maxPopupHeightPx = it }
+        )
+    }
+    Popup(
+        popupPositionProvider = provider,
+        onDismissRequest = onDismiss,
+        properties = PopupProperties(
+            focusable = true,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true,
+            clippingEnabled = false
+        )
+    ) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            shadowElevation = 10.dp,
+            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier
+                .width(280.dp)
+                .heightIn(max = maxPopupHeight)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+            ) {
+                content()
+            }
+        }
+    }
+}
+
 @Composable
 fun ExtensionPopupDialog(
     title: String,
     session: GeckoSession,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    anchorRightPx: Float? = null,
+    anchorBottomPx: Float? = null
 ) {
     val chrome = ChromeThemeTokens.colors
-    Dialog(
-        onDismissRequest = onClose,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxSize()
-                .clickable(onClick = onClose)
-        ) {
-            val isTablet = isTabletLayout(maxWidth)
-            Surface(
-                modifier = if (isTablet) {
-                    Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 60.dp, end = 12.dp, bottom = 16.dp)
-                        .widthIn(max = SkinkSizes.popupWidth)
-                        .fillMaxWidth()
-                        .heightIn(min = SkinkSizes.popupMinHeight, max = SkinkSizes.popupMaxHeight)
-                        .border(1.dp, chrome.tabDivider, RoundedCornerShape(16.dp))
-                        .clickable(enabled = false) {}
-                } else {
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .heightIn(min = 240.dp, max = 560.dp)
-                        .clickable(enabled = false) {}
-                },
-                shape = if (isTablet) RoundedCornerShape(16.dp) else RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-                color = chrome.activeTab,
-                tonalElevation = SkinkElevation.bar
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isTablet = isDesktopTabletLayout(maxWidth)
+        if (isTablet) {
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            val popupWidth = 340.dp
+            val screenWidthPx = with(density) { maxWidth.roundToPx() }
+            val windowHeightPx = with(density) { maxHeight.roundToPx() }
+            val navBarBottomPx = WindowInsets.navigationBars.getBottom(density)
+            val gapPx = with(density) { 4.dp.roundToPx() }
+            val marginPx = with(density) { 8.dp.roundToPx() }
+            val bottomMarginPx = with(density) { 12.dp.roundToPx() }
+            val defaultTopPx = with(density) { 88.dp.roundToPx() }
+            val minHeightPx = with(density) { 240.dp.roundToPx() }
+            val resolvedRight = (anchorRightPx ?: (screenWidthPx - marginPx).toFloat()).roundToInt()
+            val resolvedBottom = (anchorBottomPx ?: defaultTopPx.toFloat()).roundToInt()
+            var maxPopupHeightPx by remember(resolvedBottom, windowHeightPx, navBarBottomPx) {
+                mutableIntStateOf(
+                    (windowHeightPx - (resolvedBottom + gapPx) - navBarBottomPx - bottomMarginPx)
+                        .coerceAtLeast(minHeightPx)
+                )
+            }
+            val maxPopupHeight = with(density) { maxPopupHeightPx.toDp() }
+            val provider = remember(resolvedRight, resolvedBottom, gapPx, marginPx, navBarBottomPx, bottomMarginPx, minHeightPx) {
+                BelowToolbarPopupPositionProvider(
+                    anchorRightInWindow = resolvedRight,
+                    toolbarBottomInWindow = resolvedBottom,
+                    gapPx = gapPx,
+                    marginPx = marginPx,
+                    navBarBottomPx = navBarBottomPx,
+                    bottomMarginPx = bottomMarginPx,
+                    minHeightPx = minHeightPx,
+                    onMaxHeightChanged = { maxPopupHeightPx = it }
+                )
+            }
+
+            Popup(
+                popupPositionProvider = provider,
+                onDismissRequest = onClose,
+                properties = PopupProperties(
+                    focusable = true,
+                    dismissOnBackPress = true,
+                    dismissOnClickOutside = true,
+                    clippingEnabled = false
+                )
             ) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    if (!isTablet) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 10.dp, bottom = 4.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .width(36.dp)
-                                    .height(4.dp)
-                                    .clip(CircleShape)
-                                    .background(chrome.tabDivider)
-                            )
-                        }
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .padding(start = 12.dp, end = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(chrome.omnibox),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Extension,
-                                contentDescription = null,
-                                tint = chrome.omniboxFocusRing,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = title.ifBlank { "Extension" },
-                            style = MaterialTheme.typography.titleMedium,
-                            color = chrome.primaryText,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        SkinkTouchIconButton(
-                            icon = Icons.Rounded.Close,
-                            contentDescription = "Close extension popup",
-                            tint = chrome.iconTint,
-                            onClick = onClose
-                        )
-                    }
-                    HorizontalDivider(color = chrome.tabDivider.copy(alpha = 0.5f))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = chrome.activeTab,
+                    shadowElevation = 10.dp,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .width(popupWidth)
+                        .heightIn(min = 240.dp.coerceAtMost(maxPopupHeight), max = maxPopupHeight)
+                ) {
                     AndroidView(
                         factory = { ctx -> GeckoView(ctx).apply { setSession(session) } },
                         update = { view ->
@@ -1436,8 +1980,100 @@ fun ExtensionPopupDialog(
                         onRelease = { view ->
                             if (view.session != null) view.releaseSession()
                         },
-                        modifier = Modifier.fillMaxWidth().weight(1f)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 240.dp.coerceAtMost(maxPopupHeight), max = maxPopupHeight)
                     )
+                }
+            }
+        } else {
+            Dialog(
+                onDismissRequest = onClose,
+                properties = DialogProperties(usePlatformDefaultWidth = false)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable(onClick = onClose)
+                ) {
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .heightIn(min = 240.dp, max = 560.dp)
+                            .clickable(enabled = false) {},
+                        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                        color = chrome.activeTab,
+                        tonalElevation = SkinkElevation.bar
+                    ) {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 10.dp, bottom = 4.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(36.dp)
+                                        .height(4.dp)
+                                        .clip(CircleShape)
+                                        .background(chrome.tabDivider)
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .padding(start = 12.dp, end = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(chrome.omnibox),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Extension,
+                                        contentDescription = null,
+                                        tint = chrome.omniboxFocusRing,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = title.ifBlank { "Extension" },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = chrome.primaryText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                SkinkTouchIconButton(
+                                    icon = Icons.Rounded.Close,
+                                    contentDescription = "Close extension popup",
+                                    tint = chrome.iconTint,
+                                    onClick = onClose
+                                )
+                            }
+                            HorizontalDivider(color = chrome.tabDivider.copy(alpha = 0.5f))
+                            AndroidView(
+                                factory = { ctx -> GeckoView(ctx).apply { setSession(session) } },
+                                update = { view ->
+                                    if (view.session !== session) {
+                                        if (view.session != null) view.releaseSession()
+                                        view.setSession(session)
+                                    }
+                                },
+                                onRelease = { view ->
+                                    if (view.session != null) view.releaseSession()
+                                },
+                                modifier = Modifier.fillMaxWidth().weight(1f)
+                            )
+                        }
+                    }
                 }
             }
         }

@@ -44,7 +44,8 @@ data class SiteSettingEntry(
     val host: String,
     val desktopMode: Boolean = false,
     val blockAutoplay: Boolean = true,
-    val trackingProtection: Boolean = true
+    val trackingProtection: Boolean = true,
+    val zoomPercent: Int = 100
 )
 
 @Serializable
@@ -78,6 +79,9 @@ enum class DarkModeOption { SYSTEM, LIGHT, DARK }
 enum class HttpsOnlyOption { OFF, PRIVATE_ONLY, ALL }
 
 @Serializable
+enum class TrackingProtectionLevel { OFF, STANDARD, STRICT }
+
+@Serializable
 enum class DohOption { OFF, CLOUDFLARE, QUAD9, GOOGLE, CUSTOM }
 
 @Serializable
@@ -87,6 +91,7 @@ enum class ToolbarShortcut { NONE, DOWNLOADS, BOOKMARKS, TABS, EXTENSIONS }
 data class BrowserSettings(
     val searchSuggestionsEnabled: Boolean = true,
     val trackingProtectionEnabled: Boolean = true,
+    val trackingProtectionLevel: TrackingProtectionLevel = TrackingProtectionLevel.STANDARD,
     val safeBrowsingEnabled: Boolean = true,
     val darkMode: DarkModeOption = DarkModeOption.SYSTEM,
     val searchEngineTemplate: String = "https://duckduckgo.com/?q=%s",
@@ -132,7 +137,10 @@ data class BrowserSettings(
         StartShortcut("Wikipedia", "https://en.wikipedia.org"),
         StartShortcut("Mozilla Add-ons", "https://addons.mozilla.org")
     )
-)
+) {
+    fun effectiveTrackingProtectionLevel(): TrackingProtectionLevel =
+        if (!trackingProtectionEnabled) TrackingProtectionLevel.OFF else trackingProtectionLevel
+}
 
 /** The DoH endpoint used by the download engine and other OkHttp fetches for this setting. */
 fun BrowserSettings.downloadDohUrl(): String = when (dohOption) {

@@ -72,12 +72,12 @@ class BrowserToolbarTest {
     fun phoneToolbar_showsCoreButtonsOnly() {
         setToolbar(tablet = false)
         composeRule.onNodeWithContentDescription("Back").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Forward").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Address and search bar").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Reload").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Tabs, 2 open").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("More options").assertIsDisplayed()
 
-        composeRule.onAllNodesWithContentDescription("Forward").assertCountEquals(0)
         composeRule.onAllNodesWithContentDescription("Home").assertCountEquals(0)
         composeRule.onAllNodesWithContentDescription("Bookmark page").assertCountEquals(0)
         composeRule.onAllNodesWithContentDescription("Downloads").assertCountEquals(0)
@@ -90,12 +90,28 @@ class BrowserToolbarTest {
         setToolbar(tablet = true)
         composeRule.onNodeWithContentDescription("Back").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Forward").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("Home").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Reload").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Bookmark page").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Downloads").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("Extensions").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("More options").assertIsDisplayed()
+
+        // Removed from desktop tablet toolbar per Chrome desktop layout
+        composeRule.onAllNodesWithContentDescription("Home").assertCountEquals(0)
+        composeRule.onAllNodesWithContentDescription("Extensions").assertCountEquals(0)
+        composeRule.onAllNodesWithContentDescription("Tabs, 2 open").assertCountEquals(0)
+    }
+
+    @Test
+    @Config(qualifiers = "w844dp-h390dp-xhdpi")
+    fun landscapePhone_staysOnCompactToolbar() {
+        setToolbar(tablet = true)
+        composeRule.onNodeWithContentDescription("Back").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Forward").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Reload").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Tabs, 2 open").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("More options").assertIsDisplayed()
+
+        composeRule.onAllNodesWithContentDescription("Downloads").assertCountEquals(0)
     }
 
     @Test
@@ -103,6 +119,77 @@ class BrowserToolbarTest {
     fun tabletToolbar_bookmarkedStateChangesLabel() {
         setToolbar(tablet = true, isBookmarked = true)
         composeRule.onNodeWithContentDescription("Remove bookmark").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w1000dp-h800dp-xhdpi")
+    fun tabletToolbar_displaysAboutInternalUrl() {
+        composeRule.setContent {
+            org.skink.browser.ui.theme.SkinkTheme(
+                darkModeOption = org.skink.browser.data.DarkModeOption.DARK,
+                allowDynamicColor = false
+            ) {
+                BrowserToolbarContent(
+                    windowInfo = windowInfo(tablet = true),
+                    activeTab = org.skink.browser.browser.TabUiState(id = "i", title = "Settings", url = "about:settings"),
+                    isBookmarked = false,
+                    tabCount = 1,
+                    settings = org.skink.browser.data.BrowserSettings(),
+                    onBack = {},
+                    onForward = {},
+                    onOpenEditor = {},
+                    onReloadOrStop = {},
+                    onHome = {},
+                    onBookmark = {},
+                    onDownloads = {},
+                    onExtensions = {},
+                    onTabs = {},
+                    onShortcut = {},
+                    onMore = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("about:settings").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w1000dp-h800dp-xhdpi")
+    fun tabletToolbar_inlineOmniboxEditingShowsClearAndInput() {
+        var boundsReported = false
+        composeRule.setContent {
+            val state = androidx.compose.foundation.text.input.rememberTextFieldState("https://example.com")
+            org.skink.browser.ui.theme.SkinkTheme(
+                darkModeOption = org.skink.browser.data.DarkModeOption.DARK,
+                allowDynamicColor = false
+            ) {
+                BrowserToolbarContent(
+                    windowInfo = windowInfo(tablet = true),
+                    activeTab = org.skink.browser.browser.TabUiState(id = "t", url = "https://example.com"),
+                    isBookmarked = false,
+                    tabCount = 1,
+                    settings = org.skink.browser.data.BrowserSettings(),
+                    onBack = {},
+                    onForward = {},
+                    onOpenEditor = {},
+                    onReloadOrStop = {},
+                    onHome = {},
+                    onBookmark = {},
+                    onDownloads = {},
+                    onExtensions = {},
+                    onTabs = {},
+                    onShortcut = {},
+                    onMore = {},
+                    isOmniboxFocused = true,
+                    urlInputState = state,
+                    onOmniboxBoundsChanged = { _, _, width -> if (width > 0) boundsReported = true }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("Type address or search query").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Clear address").assertIsDisplayed()
+        assertTrue("Expected non-zero omnibox bounds to be reported", boundsReported)
     }
 
     @Test

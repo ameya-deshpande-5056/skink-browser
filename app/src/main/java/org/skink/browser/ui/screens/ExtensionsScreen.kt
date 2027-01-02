@@ -88,7 +88,7 @@ import org.skink.browser.ui.components.SkinkTouchIconButton
 import org.skink.browser.ui.components.UiStateKind
 import org.skink.browser.ui.components.formatDateTime
 import org.skink.browser.ui.theme.ChromeThemeTokens
-import org.skink.browser.ui.theme.isTabletLayout
+import org.skink.browser.ui.theme.isDesktopTabletLayout
 import org.skink.browser.ui.theme.SkinkSpacing
 import org.skink.browser.ui.theme.SkinkThemeTokens
 
@@ -107,7 +107,8 @@ fun ExtensionsScreen(
     onTriggerPopupById: ((String, String) -> Unit)? = null,
     onTogglePinned: ((String, String) -> Unit)? = null,
     onClearStatusMessage: () -> Unit = {},
-    showBack: Boolean = true
+    showBack: Boolean = true,
+    embedded: Boolean = false
 ) {
     val chrome = ChromeThemeTokens.colors
     val snackbarHostState = remember { SnackbarHostState() }
@@ -153,16 +154,21 @@ fun ExtensionsScreen(
         }
     }
 
+    androidx.compose.material3.Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = chrome.omnibox,
+        contentColor = MaterialTheme.colorScheme.onSurface
+    ) {
     Box(modifier = Modifier.fillMaxSize()) {
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(chrome.omnibox)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding()
+            .then(
+                if (embedded) Modifier
+                else Modifier.statusBarsPadding().navigationBarsPadding().imePadding()
+            )
     ) {
-        val twoPane = isTabletLayout(maxWidth)
+        val twoPane = isDesktopTabletLayout(maxWidth)
         if (twoPane) {
             Row(modifier = Modifier.fillMaxSize()) {
                 Box(modifier = Modifier.weight(0.42f).fillMaxHeight()) {
@@ -236,6 +242,7 @@ fun ExtensionsScreen(
             .navigationBarsPadding()
             .padding(12.dp)
     )
+    }
     }
 
     if (showErrors) {

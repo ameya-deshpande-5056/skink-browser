@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Https
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.NoPhotography
 import androidx.compose.material.icons.rounded.OpenInBrowser
@@ -99,7 +100,7 @@ import org.skink.browser.ui.components.SkinkSettingSwitchRow
 import androidx.compose.material3.Surface
 import org.skink.browser.ui.components.SkinkTouchIconButton
 import org.skink.browser.ui.theme.ChromeThemeTokens
-import org.skink.browser.ui.theme.isTabletLayout
+import org.skink.browser.ui.theme.isDesktopTabletLayout
 import org.skink.browser.ui.theme.SkinkShapes
 import org.skink.browser.ui.theme.SkinkSizes
 import org.skink.browser.ui.theme.SkinkSpacing
@@ -138,7 +139,9 @@ fun SettingsScreen(
     onUseAppDownloadFolder: (() -> Unit)? = null,
     onOpenDownloads: (() -> Unit)? = null,
     onOpenExtensions: (() -> Unit)? = null,
-    onOpenPasswordsAndData: (() -> Unit)? = null
+    onOpenPasswordsAndData: (() -> Unit)? = null,
+    showBack: Boolean = true,
+    embedded: Boolean = false
 ) {
     val chrome = ChromeThemeTokens.colors
     var searchQuery by remember { mutableStateOf("") }
@@ -168,15 +171,20 @@ fun SettingsScreen(
         }
     }
 
+    androidx.compose.material3.Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = chrome.omnibox,
+        contentColor = MaterialTheme.colorScheme.onSurface
+    ) {
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(chrome.omnibox)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding()
+            .then(
+                if (embedded) Modifier
+                else Modifier.statusBarsPadding().navigationBarsPadding().imePadding()
+            )
     ) {
-        val twoPane = isTabletLayout(maxWidth)
+        val twoPane = isDesktopTabletLayout(maxWidth)
         val isExpandedPane = maxWidth >= 840.dp
         val activeCategory = if (twoPane) {
             selected?.takeIf { it in filteredCategories } ?: filteredCategories.firstOrNull() ?: SettingsCategory.GENERAL
@@ -234,7 +242,7 @@ fun SettingsScreen(
                         title = "Settings",
                         searchQuery = searchQuery,
                         onSearchQueryChange = { searchQuery = it },
-                        showBack = true,
+                        showBack = showBack,
                         onBack = onBack,
                         showSearch = true
                     )
@@ -293,7 +301,7 @@ fun SettingsScreen(
                         title = "Settings",
                         searchQuery = searchQuery,
                         onSearchQueryChange = { searchQuery = it },
-                        showBack = true,
+                        showBack = showBack,
                         onBack = onBack,
                         showSearch = true
                     )
@@ -340,6 +348,7 @@ fun SettingsScreen(
                 categoryContent(category, true)
             }
         }
+    }
     }
 
     if (showAddRule) {
@@ -612,9 +621,19 @@ private fun SettingsCategoryContent(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(shortcut.title, style = MaterialTheme.typography.bodyMedium)
-                                Text(shortcut.url, style = MaterialTheme.typography.bodySmall, color = SkinkThemeTokens.semantic.mutedText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
+                            Text(
+                                shortcut.title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                shortcut.url,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                             TextButton(
                                 onClick = {
                                     onUpdateSettings { s -> s.copy(startShortcuts = s.startShortcuts.filterNot { it == shortcut }) }
@@ -799,9 +818,14 @@ private fun SettingsCategoryContent(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+                                val tpLevel = settings.effectiveTrackingProtectionLevel()
                                 SettingsProtectionChip(
-                                    label = if (settings.trackingProtectionEnabled) "Tracking: Strict" else "Tracking: Off",
-                                    active = settings.trackingProtectionEnabled,
+                                    label = when (tpLevel) {
+                                        org.skink.browser.data.TrackingProtectionLevel.OFF -> "Tracking: Off"
+                                        org.skink.browser.data.TrackingProtectionLevel.STANDARD -> "Tracking: Standard"
+                                        org.skink.browser.data.TrackingProtectionLevel.STRICT -> "Tracking: Strict"
+                                    },
+                                    active = tpLevel != org.skink.browser.data.TrackingProtectionLevel.OFF,
                                     icon = Icons.Rounded.Shield
                                 )
                                 SettingsProtectionChip(
@@ -832,13 +856,76 @@ private fun SettingsCategoryContent(
                         }
 
                         SettingsGroupCard(title = "Tracking & connections") {
-                            SettingsSwitchRow(
-                                title = "Enhanced tracking protection (Strict)",
-                                subtitle = "Block known trackers, cryptominers, and fingerprinters locally",
-                                icon = Icons.Rounded.Shield,
-                                checked = settings.trackingProtectionEnabled,
-                                onCheckedChange = { v -> onUpdateSettings { it.copy(trackingProtectionEnabled = v) } }
-                            )
+                            val tpLevel = settings.effectiveTrackingProtectionLevel()
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    SettingsIconCircle(icon = Icons.Rounded.Shield)
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Enhanced tracking protection",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = when (tpLevel) {
+                                                org.skink.browser.data.TrackingProtectionLevel.OFF ->
+                                                    "Disabled in GeckoView — rely on extensions like uBlock Origin"
+                                                org.skink.browser.data.TrackingProtectionLevel.STANDARD ->
+                                                    "Balanced protection against known trackers and cryptominers"
+                                                org.skink.browser.data.TrackingProtectionLevel.STRICT ->
+                                                    "Strongest blocking — may break embedded players and challenge pages"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(start = 48.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    listOf(
+                                        org.skink.browser.data.TrackingProtectionLevel.OFF to "Off",
+                                        org.skink.browser.data.TrackingProtectionLevel.STANDARD to "Standard",
+                                        org.skink.browser.data.TrackingProtectionLevel.STRICT to "Strict"
+                                    ).forEach { (level, label) ->
+                                        val selected = tpLevel == level
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = if (selected) MaterialTheme.colorScheme.primaryContainer
+                                            else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(34.dp)
+                                                .clip(CircleShape)
+                                                .clickable {
+                                                    onUpdateSettings {
+                                                        it.copy(
+                                                            trackingProtectionLevel = level,
+                                                            trackingProtectionEnabled = level != org.skink.browser.data.TrackingProtectionLevel.OFF
+                                                        )
+                                                    }
+                                                }
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Text(
+                                                    text = label,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+                                                    else MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             Text(
                                 "Cookie prompts are handled via content-blocker filter lists rather than an engine banner toggle.",
                                 style = MaterialTheme.typography.bodySmall,
@@ -1311,64 +1398,68 @@ private fun SettingsCategoryContent(
 
                     SettingsGroupCard(title = "About Skink") {
                         Column(
-                            modifier = Modifier.padding(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
                                 "Skink Browser ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
                                 style = MaterialTheme.typography.titleMedium,
-                                color = chrome.primaryText
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
                                 "Package: ${BuildConfig.APPLICATION_ID}",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = chrome.secondaryText
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
                                 "Android ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT}) · ${android.os.Build.SUPPORTED_ABIS.firstOrNull().orEmpty()}",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = chrome.secondaryText
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             if (AppUpdater.isBuildStale()) {
-                                Spacer(Modifier.height(4.dp))
+                                Spacer(Modifier.height(2.dp))
                                 Text(
                                     "This build is over 60 days old. Check GitHub Releases for an update.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.error
                                 )
                             }
-                            Spacer(Modifier.height(8.dp))
-                            OutlinedButton(
-                                onClick = onCheckUpdates,
-                                modifier = Modifier.fillMaxWidth().sizeIn(minHeight = SkinkSpacing.touchTargetMin)
-                            ) { Text("Check for updates (${BuildConfig.VERSION_NAME})") }
-                            OutlinedButton(
-                                onClick = { showReleaseNotes = true },
-                                modifier = Modifier.fillMaxWidth().sizeIn(minHeight = SkinkSpacing.touchTargetMin)
-                            ) { Text("Release notes & changelog") }
-                            Text(
-                                "Updates are downloaded from GitHub Releases and verified before installation.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = chrome.secondaryText
-                            )
                         }
+                        SettingsRowDivider()
+                        SettingsActionRow(
+                            title = "Check for updates (${BuildConfig.VERSION_NAME})",
+                            subtitle = "Downloaded from GitHub Releases and verified before install",
+                            icon = Icons.Rounded.Refresh,
+                            onClick = onCheckUpdates
+                        )
+                        SettingsRowDivider()
+                        SettingsActionRow(
+                            title = "Release notes & changelog",
+                            subtitle = "View what changed in each release",
+                            icon = Icons.Rounded.Info,
+                            onClick = { showReleaseNotes = true }
+                        )
                     }
 
                     SettingsGroupCard(title = "Diagnostics") {
                         Column(
-                            modifier = Modifier.padding(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
                                 (if (settings.safeBrowsingEnabled) "Safe Browsing is active." else "Safe Browsing is off.") +
                                     " Passkeys are not working until Google approves ${BuildConfig.APPLICATION_ID} for privileged browser access.",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = chrome.secondaryText
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
                                 "Cookie prompts are handled via content-blocker filter lists rather than an engine banner toggle.",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = chrome.secondaryText
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
@@ -1380,7 +1471,7 @@ private fun SettingsCategoryContent(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
@@ -1388,16 +1479,17 @@ private fun SettingsCategoryContent(
                                         Text(
                                             comp.name,
                                             style = MaterialTheme.typography.bodyMedium,
-                                            color = chrome.primaryText
+                                            color = MaterialTheme.colorScheme.onSurface
                                         )
                                         if (comp.license.isNotBlank()) {
                                             Text(
                                                 comp.license,
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = chrome.secondaryText
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
                                     }
+                                    Spacer(Modifier.width(12.dp))
                                     Text(
                                         comp.version,
                                         style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
@@ -1409,72 +1501,77 @@ private fun SettingsCategoryContent(
                     }
 
                     SettingsGroupCard(title = "Logs & crash reports") {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text(
-                                "Logs and crash reports are saved locally on your device. Nothing is uploaded automatically.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = chrome.secondaryText
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Button(
-                                    onClick = {
-                                        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                            val result = org.skink.browser.features.DiagnosticsStore.captureLogSnapshot(context)
-                                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                                reports = org.skink.browser.features.DiagnosticsStore.listReports(context)
-                                                result.onSuccess { f ->
-                                                    android.widget.Toast.makeText(context, "Saved ${f.name}", android.widget.Toast.LENGTH_SHORT).show()
-                                                }.onFailure { err ->
-                                                    android.widget.Toast.makeText(context, "Log capture failed: ${err.message}", android.widget.Toast.LENGTH_SHORT).show()
+                                Text(
+                                    "Logs and crash reports are saved locally on your device. Nothing is uploaded automatically.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Button(
+                                        onClick = {
+                                            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                                val result = org.skink.browser.features.DiagnosticsStore.captureLogSnapshot(context)
+                                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                                    reports = org.skink.browser.features.DiagnosticsStore.listReports(context)
+                                                    result.onSuccess { f ->
+                                                        android.widget.Toast.makeText(context, "Saved ${f.name}", android.widget.Toast.LENGTH_SHORT).show()
+                                                    }.onFailure { err ->
+                                                        android.widget.Toast.makeText(context, "Log capture failed: ${err.message}", android.widget.Toast.LENGTH_SHORT).show()
+                                                    }
                                                 }
                                             }
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f).sizeIn(minHeight = SkinkSpacing.touchTargetMin)
-                                ) {
-                                    Text("Record log snapshot")
+                                        },
+                                        modifier = Modifier.weight(1f).sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                                    ) {
+                                        Text("Record log snapshot")
+                                    }
+                                    if (reports.isNotEmpty()) {
+                                        OutlinedButton(
+                                            onClick = { confirmClearLogs = true },
+                                            modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
+                                        ) { Text("Clear all") }
+                                    }
                                 }
-                                if (reports.isNotEmpty()) {
-                                    OutlinedButton(
-                                        onClick = { confirmClearLogs = true },
-                                        modifier = Modifier.sizeIn(minHeight = SkinkSpacing.touchTargetMin)
-                                    ) { Text("Clear all") }
+                                if (reports.isEmpty()) {
+                                    Text(
+                                        "No saved logs or crash reports yet.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
                             }
-                            if (reports.isEmpty()) {
-                                Text(
-                                    "No saved logs or crash reports yet.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = chrome.secondaryText
-                                )
-                            } else {
+                            if (reports.isNotEmpty()) {
                                 reports.forEach { file ->
                                     SettingsRowDivider()
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clickable { viewingReport = file }
-                                            .padding(vertical = 8.dp),
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
                                                 file.name,
                                                 style = MaterialTheme.typography.bodyMedium,
-                                                color = chrome.primaryText,
+                                                color = MaterialTheme.colorScheme.onSurface,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
                                                 "${(file.length() / 1024L).coerceAtLeast(1L)} KB",
                                                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                                color = chrome.secondaryText
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
                                         TextButton(onClick = {

@@ -10,6 +10,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,6 +21,12 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.selectAll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
@@ -32,6 +39,7 @@ import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Https
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -43,18 +51,30 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import kotlin.math.roundToInt
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
@@ -65,9 +85,11 @@ import org.skink.browser.data.BrowserSettings
 import org.skink.browser.data.HttpsOnlyOption
 import org.skink.browser.data.ToolbarShortcut
 import org.skink.browser.extensions.ExtensionActionItem
+import org.skink.browser.ui.adaptive.InternalPages
 import org.skink.browser.ui.adaptive.SkinkWindowInfo
 import org.skink.browser.ui.theme.ChromeThemeTokens
 import org.skink.browser.ui.theme.SkinkThemeTokens
+import org.skink.browser.ui.theme.isDesktopTabletLayout
 
 private val ExpandedToolbarHeight: Dp = 46.dp
 private val CompactToolbarHeight: Dp = 56.dp
@@ -103,253 +125,360 @@ fun BrowserToolbarContent(
     extActions: List<ExtensionActionItem> = emptyList(),
     onTriggerExtensionAction: (ExtensionActionItem) -> Unit = {},
     isOmniboxFocused: Boolean = false,
-    isCompactLandscape: Boolean = false
+    isCompactLandscape: Boolean = false,
+    overflowMenu: (@Composable () -> Unit)? = null,
+    urlInputState: TextFieldState? = null,
+    onSubmitAddress: ((String) -> Unit)? = null,
+    onVoiceSearch: (() -> Unit)? = null,
+    onOmniboxBoundsChanged: ((leftPx: Float, bottomPx: Float, widthPx: Int) -> Unit)? = null,
+    onExtensionAnchorBoundsChanged: ((key: String, rightPx: Float, bottomPx: Float, centerXPx: Float) -> Unit)? = null,
+    onToolbarBottomChanged: ((bottomInWindowPx: Int) -> Unit)? = null
 ) {
     val chrome = ChromeThemeTokens.colors
-    val isExpanded = !windowInfo.isCompact
-    val compactSlim = !isExpanded && isCompactLandscape
-    val toolbarHeight = when {
-        isExpanded -> ExpandedToolbarHeight
-        compactSlim -> CompactLandscapeToolbarHeight
-        else -> CompactToolbarHeight
-    }
-    val omniboxHeight = when {
-        isExpanded -> ExpandedOmniboxHeight
-        compactSlim -> CompactLandscapeOmniboxHeight
-        else -> CompactOmniboxHeight
-    }
-    val iconSize = if (isExpanded || compactSlim) ExpandedIconSize else CompactIconSize
-    val httpsOnlyActive = when (settings.httpsOnly) {
-        HttpsOnlyOption.ALL -> true
-        HttpsOnlyOption.PRIVATE_ONLY -> activeTab?.isPrivate == true
-        HttpsOnlyOption.OFF -> false
-    }
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val isExpanded = !windowInfo.isCompact && isDesktopTabletLayout(maxWidth)
+        val compactSlim = !isExpanded && isCompactLandscape
+        val toolbarHeight = when {
+            isExpanded -> ExpandedToolbarHeight
+            compactSlim -> CompactLandscapeToolbarHeight
+            else -> CompactToolbarHeight
+        }
+        val omniboxHeight = when {
+            isExpanded -> ExpandedOmniboxHeight
+            compactSlim -> CompactLandscapeOmniboxHeight
+            else -> CompactOmniboxHeight
+        }
+        val iconSize = if (isExpanded || compactSlim) ExpandedIconSize else CompactIconSize
+        val httpsOnlyActive = when (settings.httpsOnly) {
+            HttpsOnlyOption.ALL -> true
+            HttpsOnlyOption.PRIVATE_ONLY -> activeTab?.isPrivate == true
+            HttpsOnlyOption.OFF -> false
+        }
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(toolbarHeight)
-            .background(chrome.toolbar)
-            .padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        ToolbarCircleIconButton(
-            icon = Icons.AutoMirrored.Rounded.ArrowBack,
-            contentDescription = "Back",
-            enabled = activeTab?.canGoBack == true,
-            isExpanded = isExpanded || compactSlim,
-            iconSize = iconSize,
-            onClick = onBack
-        )
-        if (isExpanded) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(toolbarHeight)
+                .background(chrome.toolbar)
+                .onGloballyPositioned { coords ->
+                    onToolbarBottomChanged?.invoke(coords.boundsInWindow().bottom.roundToInt())
+                }
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            ToolbarCircleIconButton(
+                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = "Back",
+                enabled = activeTab?.canGoBack == true,
+                isExpanded = isExpanded || compactSlim,
+                iconSize = iconSize,
+                onClick = onBack
+            )
             ToolbarCircleIconButton(
                 icon = Icons.AutoMirrored.Rounded.ArrowForward,
                 contentDescription = "Forward",
                 enabled = activeTab?.canGoForward == true,
-                isExpanded = true,
-                iconSize = ExpandedIconSize,
+                isExpanded = isExpanded || compactSlim,
+                iconSize = iconSize,
                 onClick = onForward
             )
-            ToolbarCircleIconButton(
-                icon = if (activeTab?.isLoading == true) Icons.Rounded.Close else Icons.Rounded.Refresh,
-                contentDescription = if (activeTab?.isLoading == true) "Stop loading" else "Reload",
-                enabled = true,
-                isExpanded = true,
-                iconSize = ExpandedIconSize,
-                onClick = onReloadOrStop
-            )
-        }
-
-        // Pill Omnibox
-        Surface(
-            modifier = Modifier
-                .weight(1f)
-                .height(omniboxHeight)
-                .clip(CircleShape)
-                .then(
-                    if (isOmniboxFocused) {
-                        Modifier.border(1.5.dp, chrome.omniboxFocusRing, CircleShape)
-                    } else {
-                        Modifier
-                    }
+            if (isExpanded) {
+                ToolbarCircleIconButton(
+                    icon = if (activeTab?.isLoading == true) Icons.Rounded.Close else Icons.Rounded.Refresh,
+                    contentDescription = if (activeTab?.isLoading == true) "Stop loading" else "Reload",
+                    enabled = true,
+                    isExpanded = true,
+                    iconSize = ExpandedIconSize,
+                    onClick = onReloadOrStop
                 )
-                .clickable(onClick = onOpenEditor)
-                .semantics { contentDescription = "Address and search bar" },
-            shape = CircleShape,
-            color = chrome.omnibox,
-            tonalElevation = 0.dp
-        ) {
-            Row(
+            }
+
+            val inlineEditing = isExpanded && isOmniboxFocused && urlInputState != null
+            val omniboxFocusRequester = remember { FocusRequester() }
+            var wasInlineEditing by remember { mutableStateOf(false) }
+            LaunchedEffect(inlineEditing) {
+                if (inlineEditing && !wasInlineEditing) {
+                    urlInputState.edit { selectAll() }
+                    omniboxFocusRequester.requestFocus()
+                }
+                wasInlineEditing = inlineEditing
+            }
+
+            // Pill Omnibox
+            Surface(
                 modifier = Modifier
+                    .weight(1f)
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .height(omniboxHeight)
+                    .onGloballyPositioned { coords ->
+                        val bounds = coords.boundsInWindow()
+                        onOmniboxBoundsChanged?.invoke(bounds.left, bounds.bottom, bounds.width.roundToInt())
+                    }
+                    .clip(CircleShape)
+                    .then(
+                        if (isOmniboxFocused) {
+                            Modifier.border(1.5.dp, chrome.omniboxFocusRing, CircleShape)
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .then(
+                        if (inlineEditing) Modifier
+                        else Modifier.clickable(onClick = onOpenEditor)
+                    )
+                    .semantics { contentDescription = "Address and search bar" },
+                shape = CircleShape,
+                color = chrome.omnibox,
+                tonalElevation = 0.dp
             ) {
-                val url = activeTab?.url.orEmpty()
-                val isInsecureHttp = url.startsWith("http://")
-                val isHttps = url.startsWith("https://")
-                val isPrivate = activeTab?.isPrivate == true
-                val securityIcon = when {
-                    isPrivate -> Icons.Rounded.VisibilityOff
-                    isInsecureHttp -> Icons.Rounded.WarningAmber
-                    isHttps && httpsOnlyActive -> Icons.Rounded.Https
-                    isHttps -> Icons.Rounded.Lock
-                    else -> Icons.Rounded.Search
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = if (isExpanded) 4.dp else 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val url = activeTab?.url.orEmpty()
+                    val isInsecureHttp = url.startsWith("http://")
+                    val isHttps = url.startsWith("https://")
+                    val isPrivate = activeTab?.isPrivate == true
+                    val securityIcon = when {
+                        inlineEditing -> Icons.Rounded.Search
+                        isPrivate -> Icons.Rounded.VisibilityOff
+                        isInsecureHttp -> Icons.Rounded.WarningAmber
+                        isHttps && httpsOnlyActive -> Icons.Rounded.Https
+                        isHttps -> Icons.Rounded.Lock
+                        else -> Icons.Rounded.Search
+                    }
+                    val securityTint = when {
+                        inlineEditing -> chrome.secondaryText
+                        isInsecureHttp -> SkinkThemeTokens.semantic.warning
+                        isPrivate -> chrome.omniboxFocusRing
+                        isHttps -> chrome.iconTint
+                        else -> chrome.secondaryText
+                    }
+                    Icon(
+                        imageVector = securityIcon,
+                        contentDescription = when {
+                            inlineEditing -> "Search or enter address"
+                            isPrivate -> "Private tab"
+                            isInsecureHttp -> "Not secure"
+                            isHttps && httpsOnlyActive -> "HTTPS-Only secure connection"
+                            isHttps -> "Secure connection"
+                            else -> "Search or enter address"
+                        },
+                        modifier = Modifier.size(16.dp),
+                        tint = securityTint
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    if (inlineEditing && urlInputState != null) {
+                        BasicTextField(
+                            state = urlInputState,
+                            lineLimits = TextFieldLineLimits.SingleLine,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = chrome.primaryText),
+                            cursorBrush = SolidColor(chrome.omniboxFocusRing),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Uri,
+                                imeAction = ImeAction.Go
+                            ),
+                            onKeyboardAction = {
+                                onSubmitAddress?.invoke(urlInputState.text.toString())
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(omniboxFocusRequester)
+                                .semantics { contentDescription = "Type address or search query" },
+                            decorator = { innerTextField ->
+                                if (urlInputState.text.isEmpty()) {
+                                    Text(
+                                        text = "Search or enter address",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = chrome.secondaryText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                innerTextField()
+                            }
+                        )
+                        if (urlInputState.text.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .clickable { urlInputState.clearText() }
+                                    .semantics { contentDescription = "Clear address" },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = chrome.iconTint
+                                )
+                            }
+                        } else if (onVoiceSearch != null) {
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .clickable(onClick = onVoiceSearch)
+                                    .semantics { contentDescription = "Voice search" },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Mic,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = chrome.iconTint
+                                )
+                            }
+                        }
+                    } else {
+                        ChromeOmniboxDomainText(
+                            url = url,
+                            primaryColor = chrome.primaryText,
+                            secondaryColor = chrome.secondaryText,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (isExpanded) {
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = ripple(bounded = true, radius = 13.dp),
+                                        role = Role.Button,
+                                        onClick = onBookmark
+                                    )
+                                    .semantics {
+                                        contentDescription = if (isBookmarked) "Remove bookmark" else "Bookmark page"
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = if (isBookmarked) chrome.omniboxFocusRing else chrome.iconTint
+                                )
+                            }
+                        }
+                    }
                 }
-                val securityTint = when {
-                    isInsecureHttp -> SkinkThemeTokens.semantic.warning
-                    isPrivate -> chrome.omniboxFocusRing
-                    isHttps -> chrome.iconTint
-                    else -> chrome.secondaryText
+            }
+
+            if (!isExpanded) {
+                extActions.take(3).forEach { act ->
+                    ExtensionToolbarBadgeButton(
+                        action = act,
+                        onClick = { onTriggerExtensionAction(act) }
+                    )
                 }
-                Icon(
-                    imageVector = securityIcon,
-                    contentDescription = when {
-                        isPrivate -> "Private tab"
-                        isInsecureHttp -> "Not secure"
-                        isHttps && httpsOnlyActive -> "HTTPS-Only secure connection"
-                        isHttps -> "Secure connection"
-                        else -> "Search or enter address"
-                    },
-                    modifier = Modifier.size(16.dp),
-                    tint = securityTint
+                ToolbarCircleIconButton(
+                    icon = if (activeTab?.isLoading == true) Icons.Rounded.Close else Icons.Rounded.Refresh,
+                    contentDescription = if (activeTab?.isLoading == true) "Stop loading" else "Reload",
+                    enabled = true,
+                    isExpanded = compactSlim,
+                    iconSize = iconSize,
+                    onClick = onReloadOrStop
                 )
-                Spacer(Modifier.width(8.dp))
-                ChromeOmniboxDomainText(
-                    url = url,
-                    primaryColor = chrome.primaryText,
-                    secondaryColor = chrome.secondaryText,
-                    modifier = Modifier.weight(1f)
+                val shortcutInfo: Pair<ImageVector, String>? = when (settings.toolbarShortcut) {
+                    ToolbarShortcut.NONE -> null
+                    ToolbarShortcut.DOWNLOADS -> Icons.Rounded.Download to "Open downloads"
+                    ToolbarShortcut.BOOKMARKS -> Icons.Rounded.Bookmark to "Open bookmarks"
+                    ToolbarShortcut.TABS -> Icons.AutoMirrored.Rounded.Label to "Open tabs"
+                    ToolbarShortcut.EXTENSIONS -> Icons.Rounded.Extension to "Open extensions"
+                }
+                shortcutInfo?.let { (icon, description) ->
+                    ToolbarCircleIconButton(
+                        icon = icon,
+                        contentDescription = description,
+                        enabled = true,
+                        isExpanded = false,
+                        iconSize = iconSize,
+                        onClick = { onShortcut(settings.toolbarShortcut) }
+                    )
+                }
+
+                // Rounded-square tab-switcher badge (phone only).
+                val tabBadgeLabel = if (tabCount > 99) ":D" else tabCount.toString()
+                Box(
+                    modifier = Modifier
+                        .sizeIn(minWidth = 40.dp, minHeight = 44.dp)
+                        .clip(CircleShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = ripple(bounded = true, radius = 20.dp),
+                            role = Role.Button,
+                            onClick = onTabs
+                        )
+                        .semantics { contentDescription = "Tabs, $tabCount open" },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(TabBadgeBoxSize)
+                            .border(
+                                width = TabBadgeBorderWidth,
+                                color = chrome.iconTint,
+                                shape = RoundedCornerShape(TabBadgeCornerRadius)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = tabBadgeLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                lineHeight = 12.sp
+                            ),
+                            color = chrome.iconTint,
+                            maxLines = 1
+                        )
+                    }
+                }
+            } else {
+                // Desktop tablet right cluster: pinned extension icon buttons, Downloads, and single overflow menu.
+                extActions.take(4).forEach { act ->
+                    ExtensionToolbarBadgeButton(
+                        action = act,
+                        onClick = { onTriggerExtensionAction(act) },
+                        onBoundsChanged = onExtensionAnchorBoundsChanged?.let { cb ->
+                            { right, bottom, centerX -> cb(act.extensionId, right, bottom, centerX) }
+                        }
+                    )
+                }
+                ToolbarCircleIconButton(
+                    icon = Icons.Rounded.Download,
+                    contentDescription = "Downloads",
+                    enabled = true,
+                    isExpanded = true,
+                    iconSize = ExpandedIconSize,
+                    onClick = onDownloads
                 )
             }
-        }
 
-        if (!isExpanded) {
-            extActions.take(3).forEach { act ->
-                ExtensionToolbarBadgeButton(
-                    action = act,
-                    onClick = { onTriggerExtensionAction(act) }
-                )
-            }
-            ToolbarCircleIconButton(
-                icon = if (activeTab?.isLoading == true) Icons.Rounded.Close else Icons.Rounded.Refresh,
-                contentDescription = if (activeTab?.isLoading == true) "Stop loading" else "Reload",
-                enabled = true,
-                isExpanded = compactSlim,
-                iconSize = iconSize,
-                onClick = onReloadOrStop
-            )
-        } else {
-            // Pinned extension action icons on expanded/tablet toolbar.
-            extActions.take(4).forEach { act ->
-                ExtensionToolbarBadgeButton(
-                    action = act,
-                    onClick = { onTriggerExtensionAction(act) }
-                )
-            }
-            ToolbarCircleIconButton(
-                icon = Icons.Rounded.Home,
-                contentDescription = "Home",
-                enabled = true,
-                isExpanded = true,
-                iconSize = ExpandedIconSize,
-                onClick = onHome
-            )
-            ToolbarCircleIconButton(
-                icon = if (isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                contentDescription = if (isBookmarked) "Remove bookmark" else "Bookmark page",
-                enabled = true,
-                isExpanded = true,
-                iconSize = ExpandedIconSize,
-                tint = if (isBookmarked) chrome.omniboxFocusRing else null,
-                onClick = onBookmark
-            )
-            ToolbarCircleIconButton(
-                icon = Icons.Rounded.Download,
-                contentDescription = "Downloads",
-                enabled = true,
-                isExpanded = true,
-                iconSize = ExpandedIconSize,
-                onClick = onDownloads
-            )
-            ToolbarCircleIconButton(
-                icon = Icons.Rounded.Extension,
-                contentDescription = "Extensions",
-                enabled = true,
-                isExpanded = true,
-                iconSize = ExpandedIconSize,
-                onClick = onExtensions
-            )
-        }
-
-        val shortcutInfo: Pair<ImageVector, String>? = when (settings.toolbarShortcut) {
-            ToolbarShortcut.NONE -> null
-            ToolbarShortcut.DOWNLOADS -> Icons.Rounded.Download to "Open downloads"
-            ToolbarShortcut.BOOKMARKS -> Icons.Rounded.Bookmark to "Open bookmarks"
-            ToolbarShortcut.TABS -> Icons.AutoMirrored.Rounded.Label to "Open tabs"
-            ToolbarShortcut.EXTENSIONS -> Icons.Rounded.Extension to "Open extensions"
-        }
-        shortcutInfo?.let { (icon, description) ->
-            ToolbarCircleIconButton(
-                icon = icon,
-                contentDescription = description,
-                enabled = true,
-                isExpanded = isExpanded,
-                iconSize = iconSize,
-                onClick = { onShortcut(settings.toolbarShortcut) }
-            )
-        }
-
-        // Rounded-square tab-switcher badge showing live open-tab count.
-        val tabBadgeLabel = if (tabCount > 99) ":D" else tabCount.toString()
-        Box(
-            modifier = Modifier
-                .sizeIn(
-                    minWidth = if (isExpanded) ExpandedIconButtonSize else 40.dp,
-                    minHeight = if (isExpanded) ExpandedIconButtonSize else 44.dp
-                )
-                .clip(CircleShape)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = ripple(bounded = true, radius = 20.dp),
-                    role = Role.Button,
-                    onClick = onTabs
-                )
-                .semantics { contentDescription = "Tabs, $tabCount open" },
-            contentAlignment = Alignment.Center
-        ) {
             Box(
-                modifier = Modifier
-                    .size(TabBadgeBoxSize)
-                    .border(
-                        width = TabBadgeBorderWidth,
-                        color = chrome.iconTint,
-                        shape = RoundedCornerShape(TabBadgeCornerRadius)
-                    ),
-                contentAlignment = Alignment.Center
+                modifier = Modifier.onGloballyPositioned { coords ->
+                    val bounds = coords.boundsInWindow()
+                    onExtensionAnchorBoundsChanged?.invoke("__fallback__", bounds.right, bounds.bottom, bounds.center.x)
+                }
             ) {
-                Text(
-                    text = tabBadgeLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        lineHeight = 12.sp
-                    ),
-                    color = chrome.iconTint,
-                    maxLines = 1
+                ToolbarCircleIconButton(
+                    icon = Icons.Rounded.MoreVert,
+                    contentDescription = "More options",
+                    enabled = true,
+                    isExpanded = isExpanded || compactSlim,
+                    iconSize = iconSize,
+                    onClick = onMore
                 )
+                if (!isExpanded) {
+                    overflowMenu?.invoke()
+                }
             }
         }
-
-        ToolbarCircleIconButton(
-            icon = Icons.Rounded.MoreVert,
-            contentDescription = "More options",
-            enabled = true,
-            isExpanded = isExpanded || compactSlim,
-            iconSize = iconSize,
-            onClick = onMore
-        )
     }
 }
 
@@ -396,7 +525,8 @@ private fun ToolbarCircleIconButton(
 @Composable
 private fun ExtensionToolbarBadgeButton(
     action: ExtensionActionItem,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onBoundsChanged: ((rightPx: Float, bottomPx: Float, centerXPx: Float) -> Unit)? = null
 ) {
     val chrome = ChromeThemeTokens.colors
     val monogram = action.title.trim().firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "E"
@@ -404,6 +534,10 @@ private fun ExtensionToolbarBadgeButton(
     Box(
         modifier = Modifier
             .size(ExpandedIconButtonSize)
+            .onGloballyPositioned { coords ->
+                val bounds = coords.boundsInWindow()
+                onBoundsChanged?.invoke(bounds.right, bounds.bottom, bounds.center.x)
+            }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = ripple(bounded = false, radius = 16.dp),
@@ -472,11 +606,23 @@ private fun ChromeOmniboxDomainText(
     secondaryColor: Color,
     modifier: Modifier = Modifier
 ) {
-    if (url.isBlank() || url == "about:blank") {
+    val internalDisplay = InternalPages.canonicalDisplayUrl(url)
+    if (url.isBlank() || internalDisplay == "about:blank" || internalDisplay == "about:newtab") {
         Text(
             text = "Search or enter address",
             style = MaterialTheme.typography.bodyMedium,
             color = secondaryColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = modifier
+        )
+        return
+    }
+    if (internalDisplay != null) {
+        Text(
+            text = internalDisplay,
+            style = MaterialTheme.typography.bodyMedium,
+            color = primaryColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = modifier

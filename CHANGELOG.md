@@ -4,6 +4,42 @@ All notable changes to Skink Browser are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.0.3] - 2027-01-02
+
+Release tag: [v0.0.3](https://github.com/ameya-deshpande-5056/skink-browser/releases/tag/v0.0.3) · Compare: [v0.0.2...v0.0.3](https://github.com/ameya-deshpande-5056/skink-browser/compare/v0.0.2...v0.0.3)
+
+### Added
+
+#### Desktop Chrome Tablet Shell & Navigation
+- Strict `isDesktopTabletLayout(maxWidth)` gate (`smallestScreenWidthDp >= 600 && maxWidth >= 600.dp`) routed across every screen and chrome bar so landscape phones stay strictly on the compact phone layout.
+- Full-width desktop Chrome shell on tablets: removed permanent left `NavigationRail` and right-hand split drawer; internal pages (`Downloads`, `Bookmarks`, `History`, `Extensions`, `Files`, `Settings`) now open full-width as browser tabs with centered `960.dp` content containers and canonical `about:*` URLs (`about:settings`, `about:files`, `about:bookmarks`, `about:extensions`, `about:downloads`, `about:history`, `about:newtab`, `about:blank`, plus legacy `skink://` input compatibility).
+- Inline tablet omnibox editing (`BasicTextField` directly inside the `34.dp` toolbar pill with one-shot select-all, trailing clear/mic icon, and in-window `surfaceContainerHigh` anchored suggestions dropdown strictly below the toolbar with open-tab and `about:*` quick matches).
+- Full 5-section desktop overflow menu (`DesktopOverflowMenuPopup`, `280.dp`, `12.dp` rounded corners, window-coordinate anchored below the toolbar) with `Tabs`, `Library` (enabled extension count), `Page tools` (split `Save as PDF` / `Print`), inline `Zoom` row + `50%`–`200%` (`5%` step) slider + fullscreen toggle (also added to phone overflow menu), and `Settings` footer. Shortcut hints shown only for registered hardware keyboard shortcuts.
+- Per-host page zoom (`SiteSettingEntry.zoomPercent` for normal tabs; strictly in-memory `privateHostZoom` cleared when the last private tab closes for private tabs) applied via `GeckoRuntimeSettings.fontSizeFactor`.
+- Compact headerless `340.dp` anchored WebExtension popup (`Popup` with `clippingEnabled = false` and `BelowToolbarPopupPositionProvider`) right-aligned beneath the clicked toolbar extension icon on tablet.
+- Forward navigation button added directly beside Back on the compact phone toolbar (portrait and landscape).
+- Drag-to-reorder tabs (`detectDragGesturesAfterLongPress` + smooth shifting `reorderTabByOffset`) on both phone/tablet `TabGridCard` (plus `Move earlier` / `Move later` menu actions) and tablet `BrowserTabStrip`.
+- Centered desktop `NewTabPage` (`36.sp` `Skink` wordmark, `560.dp` pill search bar, `48.dp` circular shortcut tiles).
+
+#### Favicons
+- Origin-keyed `FaviconCache` (`scheme://host[:port]`): `128`-entry in-memory LRU (`<= 64px`) + normal-mode disk cache (`cacheDir/favicons/<sha256(origin)>.png`), strict in-memory private isolation, `256 KiB` cap, and `inJustDecodeBounds` + power-of-2 downsampling.
+- Declared page icon extraction (`link[rel*="icon" i], link[rel="apple-touch-icon-precomposed" i]`) via `skink-capture` with safe HTTP/HTTPS fetching through `DownloadHttpClients`, browser `Accept`/`User-Agent`/`Referer` headers, and fallback retry after `/favicon.ico` 404s.
+- Reactive `SiteFavicon` composable wired into tablet tab strip, phone/tablet tab switcher, New Tab shortcuts, Recently Closed, Bookmarks, History, and Reading List.
+
+#### Privacy
+- Upgraded Enhanced Tracking Protection from a binary Strict switch to a 3-level selector (`Off`, `Standard` default, `Strict`) with dynamic `Tracking: Off/Standard/Strict` status chip and GeckoView `ContentBlocking` preset mapping (`AntiTracking`, `CookieBehavior`, `strictSocialTrackingProtection`).
+- Per-site Tracking Protection toggle inside `Page information` with immediate tab reload (persisted in `SiteSettingEntry` for normal tabs; strictly in-memory `privateTrackingExemptHosts` for private tabs).
+
+### Fixed
+- **Desktop mode (`viewportMode`):** Set both `userAgentMode` and `viewportMode` (`VIEWPORT_MODE_DESKTOP` / `VIEWPORT_MODE_MOBILE`) in `createSessionTab` and `toggleDesktopMode()` so responsive sites (e.g., `nyaa.si`) properly switch to desktop layout.
+- **Tablet overflow menu crash:** Removed nested `verticalScroll` inside Material 3 `DropdownMenu` and moved `DesktopOverflowMenuPopup` out of the toolbar `Row` to fix both the collapsed `weight(1f)` omnibox and clipped menu height.
+- **Immediate omnibox URL feedback:** Updated `loadInput`, `loadInActiveTab`, and `onPageStart` to display the target URL immediately instead of waiting for GeckoView's `onLocationChange`.
+- **Omnibox tap/cursor editing:** Constrained the tablet suggestions scrim strictly below `toolbarBottomInWindow`, gated toolbar swipe-to-switch off while editing, and guarded one-shot `selectAll()`.
+- **Double status-bar gaps & back arrows:** Added `embedded` flag on internal screens to skip duplicate `statusBarsPadding()` when embedded beneath the tablet chrome, and hid top-level back arrows on `Files` and `Settings` tabs.
+- **Dark-on-dark text & alignment:** Added explicit `contentColor = onBackground/onSurface` on root shells and internal screen `Surface`s, fixed `SkinkStateView` / `Start shortcuts` / `Recently closed` contrast, removed the duplicate `Normal / Private` toggle bar in `TabSwitcherScreen`, removed the stray right-side `⋮` in `BrowserTabStrip`, refined tab title overflow fade (`BlendMode.DstIn`), trailing divider, and bare `+` button, compacted `Search with` engine chips to centered `32.dp` pills, and standardized spacing/dividers in `Settings > About and diagnostics`.
+
+---
+
 ## [0.0.2] - 2027-01-02
 
 Release tag: [v0.0.2](https://github.com/ameya-deshpande-5056/skink-browser/releases/tag/v0.0.2) · Compare: [v0.0.1...v0.0.2](https://github.com/ameya-deshpande-5056/skink-browser/compare/v0.0.1...v0.0.2)

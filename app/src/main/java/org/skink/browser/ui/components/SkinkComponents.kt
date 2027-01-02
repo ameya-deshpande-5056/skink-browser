@@ -1,6 +1,7 @@
 package org.skink.browser.ui.components
 
 import android.net.Uri
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +22,9 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -56,16 +60,23 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -76,6 +87,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.skink.browser.downloads.DownloadStatus
 import org.skink.browser.ui.adaptive.SkinkDestination
@@ -113,6 +125,43 @@ fun SkinkTouchIconButton(
                 tint != null -> tint
                 else -> MaterialTheme.colorScheme.onSurface
             }
+        )
+    }
+}
+
+@Composable
+fun SiteFavicon(
+    url: String,
+    title: String,
+    isPrivate: Boolean = false,
+    size: Dp = 18.dp,
+    cornerRadius: Dp = 4.dp,
+    modifier: Modifier = Modifier
+) {
+    val version by org.skink.browser.browser.FaviconCache.version.collectAsState()
+    val bitmap = remember(url, isPrivate, version) {
+        org.skink.browser.browser.FaviconCache.get(url, isPrivate)
+    }
+    LaunchedEffect(url, isPrivate, bitmap == null) {
+        if (bitmap == null && !isPrivate && (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true))) {
+            org.skink.browser.browser.FaviconCache.onLazyFetchRequested?.invoke(url)
+        }
+    }
+    if (bitmap != null && !bitmap.isRecycled) {
+        Image(
+            bitmap = bitmap.asImageBitmap(),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+                .size(size)
+                .clip(RoundedCornerShape(cornerRadius))
+        )
+    } else {
+        SkinkMonogram(
+            title = title,
+            url = url,
+            isPrivate = isPrivate,
+            modifier = modifier.size(size)
         )
     }
 }
@@ -203,12 +252,20 @@ fun SkinkFullScreenScaffold(
     actions: @Composable RowScope.() -> Unit = {},
     snackbarHost: @Composable () -> Unit = {},
     showBack: Boolean = true,
+    embedded: Boolean = false,
     content: @Composable (PaddingValues) -> Unit
 ) {
     Scaffold(
-        modifier = Modifier.fillMaxSize().systemBarsPadding().imePadding(),
+        modifier = Modifier
+            .fillMaxSize()
+            .then(
+                if (embedded) Modifier.consumeWindowInsets(WindowInsets.statusBars)
+                else Modifier.systemBarsPadding().imePadding()
+            ),
         snackbarHost = snackbarHost,
         containerColor = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground,
+        contentWindowInsets = if (embedded) WindowInsets(0, 0, 0, 0) else ScaffoldDefaults.contentWindowInsets,
         topBar = {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -230,6 +287,7 @@ fun SkinkFullScreenScaffold(
                     Text(
                         text = title,
                         style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
@@ -343,6 +401,7 @@ fun SkinkListRow(
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
@@ -351,7 +410,7 @@ fun SkinkListRow(
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = SkinkThemeTokens.semantic.mutedText,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -575,7 +634,7 @@ fun SkinkStateView(
         ) {
             when (kind) {
                 UiStateKind.LOADING -> CircularProgressIndicator()
-                UiStateKind.EMPTY -> Icon(Icons.Rounded.Inbox, null, modifier = Modifier.size(SkinkSpacing.stateIconSize), tint = SkinkThemeTokens.semantic.mutedText)
+                UiStateKind.EMPTY -> Icon(Icons.Rounded.Inbox, null, modifier = Modifier.size(SkinkSpacing.stateIconSize), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 UiStateKind.ERROR -> Icon(Icons.Rounded.ErrorOutline, null, modifier = Modifier.size(SkinkSpacing.stateIconSize), tint = MaterialTheme.colorScheme.error)
                 UiStateKind.OFFLINE -> Icon(Icons.Rounded.CloudOff, null, modifier = Modifier.size(SkinkSpacing.stateIconSize), tint = SkinkThemeTokens.semantic.warning)
                 UiStateKind.PERMISSION_DENIED -> Icon(Icons.Rounded.Lock, null, modifier = Modifier.size(SkinkSpacing.stateIconSize), tint = SkinkThemeTokens.semantic.warning)
@@ -583,12 +642,13 @@ fun SkinkStateView(
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center
             )
             Text(
                 text = message,
                 style = MaterialTheme.typography.bodyMedium,
-                color = SkinkThemeTokens.semantic.mutedText,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
             if (primaryActionLabel != null && onPrimaryAction != null) {

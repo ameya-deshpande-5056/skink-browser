@@ -4,11 +4,13 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -47,6 +49,8 @@ fun FilesScreen(
     downloadTreeUri: String,
     fallbackPath: String,
     onBack: () -> Unit,
+    showBack: Boolean = true,
+    embedded: Boolean = false,
     windowInfo: org.skink.browser.ui.adaptive.SkinkWindowInfo = org.skink.browser.ui.adaptive.SkinkWindowInfo(
         org.skink.browser.ui.adaptive.SkinkWidthClass.COMPACT,
         org.skink.browser.ui.adaptive.SkinkHeightClass.MEDIUM,
@@ -64,11 +68,22 @@ fun FilesScreen(
 
     LaunchedEffect(downloadTreeUri, fallbackPath) { reload() }
 
-    SkinkFullScreenScaffold(title = "Files", onBack = onBack) { padding ->
-        Column(
+    SkinkFullScreenScaffold(
+        title = "Files",
+        onBack = onBack,
+        showBack = showBack,
+        embedded = embedded
+    ) { padding ->
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
+                .padding(padding),
+            contentAlignment = Alignment.TopCenter
+        ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 960.dp)
+                .fillMaxSize()
                 .padding(SkinkSpacing.md)
         ) {
             Text(
@@ -97,6 +112,7 @@ fun FilesScreen(
                     }
                 }
             }
+        }
         }
     }
 

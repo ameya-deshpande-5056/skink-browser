@@ -148,6 +148,15 @@ browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
   if (!msg.url) return;
+  if (msg.type === "faviconCandidates") {
+    browser.runtime.sendNativeMessage("skink_capture", {
+      type: "faviconCandidates",
+      url: msg.url,
+      icons: Array.isArray(msg.icons) ? msg.icons : [],
+      tabId: sender && sender.tab ? sender.tab.id : -1
+    });
+    return;
+  }
   if (msg.type === "clickDownload" || msg.type === "mediaCaptured") {
     browser.runtime.sendNativeMessage("skink_capture", {
       type: msg.type,

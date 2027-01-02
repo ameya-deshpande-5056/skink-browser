@@ -86,3 +86,50 @@ enum class SkinkDestination(val label: String) {
             SETTINGS -> Icons.Rounded.Settings
         }
 }
+
+/**
+ * Canonical `about:` URL mapping for Skink Browser's internal pages.
+ * Accepts legacy `skink://` aliases on input while always returning canonical `about:` URLs for display.
+ */
+object InternalPages {
+    fun urlFor(destination: SkinkDestination): String = when (destination) {
+        SkinkDestination.BROWSER -> "about:blank"
+        SkinkDestination.DOWNLOADS -> "about:downloads"
+        SkinkDestination.BOOKMARKS -> "about:bookmarks"
+        SkinkDestination.HISTORY -> "about:history"
+        SkinkDestination.EXTENSIONS -> "about:extensions"
+        SkinkDestination.FILES -> "about:files"
+        SkinkDestination.SETTINGS -> "about:settings"
+    }
+
+    /** Parses an `about:<page>` (case-insensitive) or legacy `skink://<page>` URL into its destination, or null. */
+    fun parseDestination(raw: String): SkinkDestination? {
+        val lower = raw.trim().lowercase()
+        val slug = when {
+            lower.startsWith("about:") -> lower.removePrefix("about:").trimEnd('/')
+            lower.startsWith("skink://") -> lower.removePrefix("skink://").trimEnd('/')
+            else -> return null
+        }
+        return when (slug) {
+            "settings", "preferences" -> SkinkDestination.SETTINGS
+            "files" -> SkinkDestination.FILES
+            "bookmarks" -> SkinkDestination.BOOKMARKS
+            "extensions", "addons" -> SkinkDestination.EXTENSIONS
+            "downloads" -> SkinkDestination.DOWNLOADS
+            "history" -> SkinkDestination.HISTORY
+            "newtab", "blank", "home" -> SkinkDestination.BROWSER
+            else -> null
+        }
+    }
+
+    /** Returns the canonical `about:*` URL for display if [raw] is an internal page, or null for normal web URLs. */
+    fun canonicalDisplayUrl(raw: String): String? {
+        val dest = parseDestination(raw) ?: return null
+        val lower = raw.trim().lowercase()
+        return if (dest == SkinkDestination.BROWSER && (lower == "about:newtab" || lower == "skink://newtab")) {
+            "about:newtab"
+        } else {
+            urlFor(dest)
+        }
+    }
+}

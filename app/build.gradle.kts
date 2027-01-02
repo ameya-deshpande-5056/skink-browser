@@ -17,7 +17,7 @@ val keystoreProps = Properties().apply {
 fun signingProp(propName: String, envName: String): String? =
     System.getenv(envName)?.takeIf { it.isNotBlank() } ?: keystoreProps.getProperty(propName)
 
-val resolvedVersionName = System.getenv("SKINK_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.0.2"
+val resolvedVersionName = System.getenv("SKINK_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.0.3"
 val cleanVersionName = resolvedVersionName.removePrefix("v")
 
 base {
@@ -36,7 +36,7 @@ android {
         applicationId = "org.skink.browser"
         minSdk = 26
         targetSdk = 37
-        versionCode = System.getenv("SKINK_VERSION_CODE")?.toIntOrNull() ?: 2
+        versionCode = System.getenv("SKINK_VERSION_CODE")?.toIntOrNull() ?: 3
         versionName = resolvedVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

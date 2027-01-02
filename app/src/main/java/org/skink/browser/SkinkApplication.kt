@@ -15,6 +15,7 @@ import org.skink.browser.data.BrowserSettings
 import org.skink.browser.data.BrowserStorage
 import org.skink.browser.data.DohOption
 import org.skink.browser.data.HttpsOnlyOption
+import org.skink.browser.data.TrackingProtectionLevel
 import org.skink.browser.downloads.DownloadEngine
 import org.skink.browser.downloads.DownloadScheduler
 import org.skink.browser.downloads.DownloadStore
@@ -69,11 +70,10 @@ class SkinkApplication : Application() {
 
     val geckoRuntime: GeckoRuntime by lazy {
         val saved = BrowserStorage(this).loadSettings()
+        val tpConfig = mapTrackingProtectionConfig(saved.effectiveTrackingProtectionLevel())
         val contentBlocking = ContentBlocking.Settings.Builder()
-            .antiTracking(
-                if (saved.trackingProtectionEnabled) ContentBlocking.AntiTracking.STRICT
-                else ContentBlocking.AntiTracking.NONE
-            )
+            .antiTracking(tpConfig.antiTracking)
+            .cookieBehavior(tpConfig.cookieBehavior)
             .safeBrowsing(
                 if (saved.safeBrowsingEnabled) {
                     ContentBlocking.SafeBrowsing.MALWARE or
@@ -84,7 +84,7 @@ class SkinkApplication : Application() {
                     ContentBlocking.SafeBrowsing.NONE
                 }
             )
-            .strictSocialTrackingProtection(true)
+            .strictSocialTrackingProtection(tpConfig.strictSocial)
             .build()
 
         val builder = GeckoRuntimeSettings.Builder()
@@ -104,11 +104,11 @@ class SkinkApplication : Application() {
 
     fun applyRuntimeSettings(settings: BrowserSettings) {
         val rs = geckoRuntime.settings
+        val tpConfig = mapTrackingProtectionConfig(settings.effectiveTrackingProtectionLevel())
         rs.contentBlocking
-            .setAntiTracking(
-                if (settings.trackingProtectionEnabled) ContentBlocking.AntiTracking.STRICT
-                else ContentBlocking.AntiTracking.NONE
-            )
+            .setAntiTracking(tpConfig.antiTracking)
+            .setCookieBehavior(tpConfig.cookieBehavior)
+            .setStrictSocialTrackingProtection(tpConfig.strictSocial)
             .setSafeBrowsing(
                 if (settings.safeBrowsingEnabled) {
                     ContentBlocking.SafeBrowsing.MALWARE or
@@ -123,6 +123,35 @@ class SkinkApplication : Application() {
         rs.allowInsecureConnections = mapHttpsOnly(settings.httpsOnly)
         rs.fontSizeFactor = settings.textScalePercent / 100f
         applyDohSettings(rs, settings)
+    }
+
+    companion object {
+        const val CHANNEL_DOWNLOADS = "skink_downloads"
+        const val CHANNEL_WEB_NOTIFICATIONS = "skink_web_notifications"
+
+        data class TrackingContentBlockingConfig(
+            val antiTracking: Int,
+            val cookieBehavior: Int,
+            val strictSocial: Boolean
+        )
+
+        fun mapTrackingProtectionConfig(level: TrackingProtectionLevel): TrackingContentBlockingConfig = when (level) {
+            TrackingProtectionLevel.OFF -> TrackingContentBlockingConfig(
+                antiTracking = ContentBlocking.AntiTracking.NONE,
+                cookieBehavior = ContentBlocking.CookieBehavior.ACCEPT_ALL,
+                strictSocial = false
+            )
+            TrackingProtectionLevel.STANDARD -> TrackingContentBlockingConfig(
+                antiTracking = ContentBlocking.AntiTracking.DEFAULT,
+                cookieBehavior = ContentBlocking.CookieBehavior.ACCEPT_NON_TRACKERS,
+                strictSocial = false
+            )
+            TrackingProtectionLevel.STRICT -> TrackingContentBlockingConfig(
+                antiTracking = ContentBlocking.AntiTracking.STRICT,
+                cookieBehavior = ContentBlocking.CookieBehavior.ACCEPT_NON_TRACKERS,
+                strictSocial = true
+            )
+        }
     }
 
     private fun mapHttpsOnly(opt: HttpsOnlyOption): Int = when (opt) {
@@ -178,10 +207,5 @@ class SkinkApplication : Application() {
                 )
             )
         }
-    }
-
-    companion object {
-        const val CHANNEL_WEB_NOTIFICATIONS = "skink_web_notifications"
-        const val CHANNEL_DOWNLOADS = "skink_downloads"
     }
 }

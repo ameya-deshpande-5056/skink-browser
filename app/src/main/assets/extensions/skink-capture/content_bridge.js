@@ -332,5 +332,38 @@
     );
   });
 
+  function reportFaviconCandidates() {
+    try {
+      const url = location.href || "";
+      if (!url.startsWith("http://") && !url.startsWith("https://")) return;
+      const seen = new Set();
+      const icons = [];
+      document.querySelectorAll('link[rel*="icon" i], link[rel="apple-touch-icon-precomposed" i]').forEach((el) => {
+        const href = el.getAttribute("href");
+        if (!href) return;
+        try {
+          const abs = new URL(href, url).href;
+          if (!abs.startsWith("http://") && !abs.startsWith("https://")) return;
+          if (seen.has(abs)) return;
+          seen.add(abs);
+          icons.push(abs);
+        } catch (e) {}
+      });
+      if (icons.length > 0) {
+        browser.runtime.sendMessage({
+          type: "faviconCandidates",
+          url: url,
+          icons: icons.slice(0, 6)
+        }).catch(() => {});
+      }
+    } catch (e) {}
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", reportFaviconCandidates, { once: true });
+  } else {
+    reportFaviconCandidates();
+  }
+  window.addEventListener("load", reportFaviconCandidates, { once: true });
 
 })();

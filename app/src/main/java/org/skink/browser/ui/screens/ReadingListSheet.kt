@@ -58,12 +58,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import org.skink.browser.data.ReadingListEntry
+import org.skink.browser.ui.components.SiteFavicon
 import org.skink.browser.ui.components.SkinkStateView
 import org.skink.browser.ui.components.UiStateKind
 import org.skink.browser.ui.components.hostOf
 import org.skink.browser.ui.theme.ChromeThemeTokens
 import org.skink.browser.ui.theme.isPhoneLandscape
-import org.skink.browser.ui.theme.isTabletLayout
+import org.skink.browser.ui.theme.isDesktopTabletLayout
 import org.skink.browser.ui.theme.SkinkSizes
 
 private enum class ReadingListFilter(val label: String) {
@@ -104,7 +105,7 @@ fun ReadingListOverlay(
                 .imePadding()
                 .clickable(onClick = onDismiss)
         ) {
-            val isTablet = isTabletLayout(maxWidth)
+            val isTablet = isDesktopTabletLayout(maxWidth)
             val phoneLandscape = isPhoneLandscape(maxWidth)
             Surface(
                 modifier = if (isTablet) {
@@ -229,11 +230,10 @@ fun ReadingListOverlay(
                                                     .background(chrome.omnibox),
                                                 contentAlignment = Alignment.Center
                                             ) {
-                                                Icon(
-                                                    imageVector = if (isOffline) Icons.Rounded.CloudDone else Icons.Rounded.Link,
-                                                    contentDescription = null,
-                                                    tint = if (isOffline) Color(0xFF1E8E3E) else chrome.iconTint,
-                                                    modifier = Modifier.size(18.dp)
+                                                SiteFavicon(
+                                                    url = item.url,
+                                                    title = item.title,
+                                                    size = 20.dp
                                                 )
                                             }
                                             Spacer(Modifier.width(12.dp))

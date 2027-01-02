@@ -126,6 +126,8 @@ data class BrowserUiState(
     val history: List<HistoryEntry> = emptyList(),
     val readingList: List<ReadingListEntry> = emptyList(),
     val siteSettings: List<SiteSettingEntry> = emptyList(),
+    val privateHostZoom: Map<String, Int> = emptyMap(),
+    val privateTrackingExemptHosts: Set<String> = emptySet(),
     val settings: BrowserSettings = BrowserSettings(),
     val vault: AutofillVaultData = AutofillVaultData(),
     val pendingPermission: PendingPermissionPrompt? = null,
@@ -136,7 +138,8 @@ data class BrowserUiState(
     val focusAddressBar: Boolean = false,
     val pendingExternalLink: String? = null,
     val contextMenu: PageContextElement? = null,
-    val tabPreviews: Map<String, Bitmap> = emptyMap()
+    val tabPreviews: Map<String, Bitmap> = emptyMap(),
+    val favicons: Map<String, Bitmap> = emptyMap()
 )
 
 class TabManager(
@@ -183,6 +186,11 @@ class TabManager(
     private var pendingGrabToken: Any? = null
     private val grabAssembler = GrabChunkAssembler()
     private val blobAssembler = BlobChunkAssembler(File(appContext.cacheDir, "blob_staging"))
+
+    init {
+        FaviconCache.init(File(appContext.cacheDir, "favicons"))
+        FaviconCache.onLazyFetchRequested = { url -> fetchFaviconForUrl(url, isPrivate = false) }
+    }
     private val pageLoadWaiters = mutableMapOf<String, MutableList<CompletableDeferred<Boolean>>>()
     @Volatile private var suppressHistoryRecording = false
 
@@ -241,6 +249,23 @@ class TabManager(
                             }
                             "mediaCaptured" -> {
                                 showToast("Media detected. Downloading media file.")
+                            }
+                            "faviconCandidates" -> {
+                                val pageUrl = obj.optString("url")
+                                val iconsArr = obj.optJSONArray("icons")
+                                val icons = buildList {
+                                    if (iconsArr != null) {
+                                        for (i in 0 until iconsArr.length()) {
+                                            val href = iconsArr.optString(i)
+                                            if (href.isNotBlank()) add(href)
+                                        }
+                                    }
+                                }
+                                val activePrivate = _state.value.tabs.firstOrNull { it.id == _state.value.activeTabId }?.isPrivate == true
+                                if (pageUrl.isNotBlank()) {
+                                    fetchFaviconForUrl(pageUrl, activePrivate, icons)
+                                }
+                                return null
                             }
                         }
                         val url = obj.optString("url")
@@ -506,7 +531,20 @@ class TabManager(
         }
 
     fun loadInActiveTab(url: String) {
-        getActiveSession()?.loadUri(url)
+        val activeId = _state.value.activeTabId ?: return
+        val session = sessions[activeId] ?: return
+        if (url.isNotBlank()) {
+            updateTab(activeId) {
+                it.copy(
+                    url = url,
+                    isLoading = url != "about:blank",
+                    progress = if (url == "about:blank") 0 else 10,
+                    lastErrorCategory = null,
+                    lastErrorCode = null
+                )
+            }
+        }
+        session.loadUri(url)
     }
 
     /** Loads a URL in the active tab and waits until GeckoView reports the page stop. */
@@ -608,10 +646,14 @@ class TabManager(
     ) {
         val settings = GeckoSessionSettings.Builder()
             .usePrivateMode(isPrivate)
-            .useTrackingProtection(_state.value.settings.trackingProtectionEnabled)
+            .useTrackingProtection(isTrackingProtectionEnabledForUrl(url, isPrivate))
             .userAgentMode(
                 if (desktopMode) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
                 else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+            )
+            .viewportMode(
+                if (desktopMode) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+                else GeckoSessionSettings.VIEWPORT_MODE_MOBILE
             )
             .build()
 
@@ -689,8 +731,15 @@ class TabManager(
             ) {
                 val cleanUrl = url ?: return
                 updateTab(tabId) { it.copy(url = cleanUrl, lastErrorCategory = null, lastErrorCode = null) }
+                session.settings.useTrackingProtection = isTrackingProtectionEnabledForUrl(cleanUrl, isPrivate)
+                if (tabId == _state.value.activeTabId) {
+                    applyEffectiveZoomForTab(_state.value.tabs.firstOrNull { it.id == tabId })
+                }
                 if (!isPrivate && cleanUrl.startsWith("http") && !suppressHistoryRecording) {
                     recordHistory(cleanUrl, _state.value.tabs.firstOrNull { it.id == tabId }?.title ?: cleanUrl)
+                }
+                if (cleanUrl.startsWith("http")) {
+                    fetchFaviconForUrl(cleanUrl, isPrivate)
                 }
                 persistSession()
             }
@@ -723,7 +772,15 @@ class TabManager(
 
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
-                updateTab(tabId) { it.copy(isLoading = true, progress = 10) }
+                updateTab(tabId) {
+                    it.copy(
+                        url = if (url.isNotBlank()) url else it.url,
+                        isLoading = true,
+                        progress = 10,
+                        lastErrorCategory = null,
+                        lastErrorCode = null
+                    )
+                }
             }
 
             override fun onProgressChange(session: GeckoSession, progress: Int) {
@@ -732,6 +789,9 @@ class TabManager(
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
                 updateTab(tabId) { it.copy(isLoading = false, progress = 100) }
+                _state.value.tabs.firstOrNull { it.id == tabId }?.let { tab ->
+                    if (tab.url.startsWith("http")) fetchFaviconForUrl(tab.url, tab.isPrivate)
+                }
                 val waiters = synchronized(pageLoadWaiters) { pageLoadWaiters.remove(tabId) }
                 waiters?.forEach { it.complete(success) }
                 persistSession()
@@ -890,6 +950,7 @@ class TabManager(
 
     fun selectTab(id: String) {
         val tab = _state.value.tabs.firstOrNull { it.id == id } ?: return
+        applyEffectiveZoomForTab(tab)
         if (tab.isUnloaded || !sessions.containsKey(id)) {
             createSessionTab(
                 id = tab.id,
@@ -980,7 +1041,10 @@ class TabManager(
             val remaining = s.tabs.filterNot { it.id in ids }
             if (remaining.none { it.isPrivate }) {
                 TabThumbnailCache.clearPrivate()
+                FaviconCache.clearPrivate()
             }
+            val clearedPrivateZoom = if (remaining.none { it.isPrivate }) emptyMap() else s.privateHostZoom
+            val clearedPrivateExempt = if (remaining.none { it.isPrivate }) emptySet() else s.privateTrackingExemptHosts
             val nextActive = if (s.activeTabId in ids) remaining.lastOrNull()?.id else s.activeTabId
             val updatedPreviews = TabThumbnailCache.snapshot()
             val newlyClosed = closing
@@ -998,7 +1062,15 @@ class TabManager(
                     )
                 }
             val closedList = (newlyClosed + s.recentlyClosed).take(20)
-            s.copy(tabs = remaining, activeTabId = nextActive, recentlyClosed = closedList, tabPreviews = updatedPreviews)
+            s.copy(
+                tabs = remaining,
+                activeTabId = nextActive,
+                recentlyClosed = closedList,
+                tabPreviews = updatedPreviews,
+                favicons = FaviconCache.snapshot(),
+                privateHostZoom = clearedPrivateZoom,
+                privateTrackingExemptHosts = clearedPrivateExempt
+            )
         }
         if (_state.value.tabs.isEmpty()) {
             newTab()
@@ -1104,7 +1176,19 @@ class TabManager(
             return
         }
         val targetUrl = resolveInputToUrl(trimmed, _state.value.settings.searchEngineTemplate)
-        getActiveSession()?.loadUri(targetUrl)
+        val activeId = _state.value.activeTabId
+        if (activeId != null) {
+            updateTab(activeId) {
+                it.copy(
+                    url = targetUrl,
+                    isLoading = targetUrl != "about:blank",
+                    progress = if (targetUrl == "about:blank") 0 else 10,
+                    lastErrorCategory = null,
+                    lastErrorCode = null
+                )
+            }
+            sessions[activeId]?.loadUri(targetUrl)
+        }
         clearSuggestions()
     }
 
@@ -1119,12 +1203,20 @@ class TabManager(
     fun reload() = getActiveSession()?.reload()
     fun stop() = getActiveSession()?.stop()
 
+    fun toggleFullscreen() {
+        _state.update { it.copy(isFullscreen = !it.isFullscreen) }
+    }
+
     fun toggleDesktopMode() {
         val activeId = _state.value.activeTabId ?: return
         val current = _state.value.tabs.firstOrNull { it.id == activeId } ?: return
         val next = !current.desktopMode
-        sessions[activeId]?.settings?.userAgentMode =
-            if (next) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+        sessions[activeId]?.settings?.let { sessionSettings ->
+            sessionSettings.userAgentMode =
+                if (next) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+            sessionSettings.viewportMode =
+                if (next) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP else GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+        }
         updateTab(activeId) { it.copy(desktopMode = next) }
         sessions[activeId]?.reload()
         persistSession()
@@ -1404,7 +1496,10 @@ class TabManager(
     fun updateSettings(transform: (BrowserSettings) -> BrowserSettings) {
         val updated = transform(_state.value.settings)
         storage.saveSettings(updated)
-        sessions.values.forEach { it.settings.useTrackingProtection = updated.trackingProtectionEnabled }
+        sessions.forEach { (id, session) ->
+            val tab = _state.value.tabs.firstOrNull { it.id == id }
+            session.settings.useTrackingProtection = isTrackingProtectionEnabledForTab(tab)
+        }
         onRuntimeSettingsChanged(updated)
         _state.update { it.copy(settings = updated) }
     }
@@ -1483,6 +1578,161 @@ class TabManager(
     private fun siteSettingFor(host: String): SiteSettingEntry? =
         _state.value.siteSettings.firstOrNull { it.host.equals(host, ignoreCase = true) }
 
+    fun isTrackingProtectionEnabledForUrl(url: String, isPrivate: Boolean): Boolean {
+        val s = _state.value
+        val globalOn = s.settings.effectiveTrackingProtectionLevel() != org.skink.browser.data.TrackingProtectionLevel.OFF
+        if (!globalOn) return false
+        val host = hostFromUrl(url) ?: return true
+        return if (isPrivate) {
+            host !in s.privateTrackingExemptHosts
+        } else {
+            siteSettingFor(host)?.trackingProtection ?: true
+        }
+    }
+
+    fun isTrackingProtectionEnabledForTab(tab: TabUiState?): Boolean {
+        if (tab == null) {
+            return _state.value.settings.effectiveTrackingProtectionLevel() != org.skink.browser.data.TrackingProtectionLevel.OFF
+        }
+        return isTrackingProtectionEnabledForUrl(tab.url, tab.isPrivate)
+    }
+
+    fun setTrackingProtectionForTabHost(tab: TabUiState?, enabled: Boolean) {
+        if (tab == null) return
+        val host = hostFromUrl(tab.url) ?: return
+        if (tab.isPrivate) {
+            // Private per-host exceptions stay strictly in memory and are cleared when the last private tab closes.
+            _state.update { s ->
+                val next = if (enabled) s.privateTrackingExemptHosts - host else s.privateTrackingExemptHosts + host
+                s.copy(privateTrackingExemptHosts = next)
+            }
+        } else {
+            _state.update { s ->
+                val existing = s.siteSettings.firstOrNull { it.host.equals(host, ignoreCase = true) }
+                val updatedEntry = (existing ?: SiteSettingEntry(host = host)).copy(trackingProtection = enabled)
+                val updatedList = s.siteSettings.filterNot { it.host.equals(host, ignoreCase = true) } + updatedEntry
+                storage.saveSiteSettings(updatedList)
+                s.copy(siteSettings = updatedList)
+            }
+        }
+        sessions[tab.id]?.let { session ->
+            session.settings.useTrackingProtection = enabled
+            session.reload()
+        }
+    }
+
+    fun zoomPercentForTab(tab: TabUiState?): Int {
+        val s = _state.value
+        val fallback = s.settings.textScalePercent.coerceIn(MIN_ZOOM_PERCENT, MAX_ZOOM_PERCENT)
+        if (tab == null) return fallback
+        val host = hostFromUrl(tab.url) ?: return fallback
+        return if (tab.isPrivate) {
+            s.privateHostZoom[host] ?: fallback
+        } else {
+            siteSettingFor(host)?.zoomPercent ?: fallback
+        }
+    }
+
+    fun setPageZoomPercent(tab: TabUiState?, percent: Int) {
+        val clamped = clampZoomPercent(percent)
+        val host = tab?.let { hostFromUrl(it.url) }
+        if (tab == null || host == null) {
+            updateSettings { it.copy(textScalePercent = clamped) }
+            runtime.settings.fontSizeFactor = clamped / 100f
+            return
+        }
+        if (tab.isPrivate) {
+            // Private per-host zoom stays strictly in memory and is never persisted to disk.
+            _state.update { s ->
+                s.copy(privateHostZoom = s.privateHostZoom + (host to clamped))
+            }
+        } else {
+            _state.update { s ->
+                val existing = s.siteSettings.firstOrNull { it.host.equals(host, ignoreCase = true) }
+                val updatedEntry = (existing ?: SiteSettingEntry(host = host)).copy(zoomPercent = clamped)
+                val updatedList = s.siteSettings.filterNot { it.host.equals(host, ignoreCase = true) } + updatedEntry
+                storage.saveSiteSettings(updatedList)
+                s.copy(siteSettings = updatedList)
+            }
+        }
+        runtime.settings.fontSizeFactor = clamped / 100f
+    }
+
+    private fun applyEffectiveZoomForTab(tab: TabUiState?) {
+        val zoom = zoomPercentForTab(tab)
+        runtime.settings.fontSizeFactor = zoom / 100f
+    }
+
+    private fun hostFromUrl(url: String): String? {
+        if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
+            return null
+        }
+        return runCatching { android.net.Uri.parse(url).host?.lowercase()?.takeIf { it.isNotBlank() } }.getOrNull()
+    }
+
+    fun fetchFaviconForUrl(url: String, isPrivate: Boolean, declaredIcons: List<String> = emptyList()) {
+        val origin = FaviconCache.normalizeOrigin(url) ?: return
+        val hasDeclared = declaredIcons.isNotEmpty()
+        if (!FaviconCache.shouldFetch(origin, isPrivate, hasDeclaredIcons = hasDeclared)) return
+        val candidates = FaviconCache.resolveCandidates(url, declaredIcons)
+        if (candidates.isEmpty()) {
+            FaviconCache.markFailed(origin)
+            return
+        }
+        scope.launch {
+            val bitmap = withContext(Dispatchers.IO) {
+                // Normal mode checks on-disk cache first; private mode never touches disk.
+                if (!isPrivate) {
+                    FaviconCache.loadFromDisk(origin)?.let { return@withContext it }
+                }
+                val client = buildPolicyHttpClient().newBuilder()
+                    .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+                    .readTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+                    .build()
+                try {
+                    for (candidate in candidates) {
+                        val decoded = runCatching {
+                            val req = Request.Builder()
+                                .url(candidate)
+                                .header("Accept", "image/webp,image/png,image/x-icon,image/*;q=0.8")
+                                .header("User-Agent", "Mozilla/5.0 (Android; Mobile; rv:162.0) Gecko/162.0 Firefox/162.0")
+                                .header("Referer", "$origin/")
+                                .build()
+                            client.newCall(req).execute().use { resp ->
+                                if (!resp.isSuccessful) return@use null
+                                val body = resp.body
+                                val contentLength = body.contentLength()
+                                if (contentLength > FaviconCache.MAX_ICON_BYTES) return@use null
+                                val stream = body.byteStream()
+                                val buffer = java.io.ByteArrayOutputStream()
+                                val chunk = ByteArray(4096)
+                                var total = 0
+                                while (true) {
+                                    val read = stream.read(chunk)
+                                    if (read == -1) break
+                                    total += read
+                                    if (total > FaviconCache.MAX_ICON_BYTES) return@use null
+                                    buffer.write(chunk, 0, read)
+                                }
+                                FaviconCache.decodeSafely(buffer.toByteArray())
+                            }
+                        }.getOrNull()
+                        if (decoded != null) return@withContext decoded
+                    }
+                    null
+                } finally {
+                    DownloadHttpClients.shutdown(client)
+                }
+            }
+            if (bitmap != null) {
+                FaviconCache.put(origin, bitmap, isPrivate)
+                _state.update { it.copy(favicons = FaviconCache.snapshot()) }
+            } else {
+                FaviconCache.markFailed(origin)
+            }
+        }
+    }
+
     private fun recordHistory(url: String, title: String) {
         _state.update { s ->
             val updated = (listOf(HistoryEntry(url, title)) + s.history.filterNot { it.url == url }).take(500)
@@ -1514,7 +1764,15 @@ class TabManager(
             val fromIndex = indices[position]
             val toIndex = indices[targetPosition]
             val updated = tabs.toMutableList()
-            updated[fromIndex] = tabs[toIndex]
+            if (targetPosition > position) {
+                for (i in position until targetPosition) {
+                    updated[indices[i]] = tabs[indices[i + 1]]
+                }
+            } else {
+                for (i in position downTo targetPosition + 1) {
+                    updated[indices[i]] = tabs[indices[i - 1]]
+                }
+            }
             updated[toIndex] = tab
             return updated
         }
@@ -1540,6 +1798,15 @@ class TabManager(
         internal fun removeTabPreviews(previews: Map<String, Bitmap>, ids: Set<String>): Map<String, Bitmap> =
             previews - ids
 
+        const val MIN_ZOOM_PERCENT = 50
+        const val MAX_ZOOM_PERCENT = 200
+        const val ZOOM_STEP_PERCENT = 5
+
+        fun clampZoomPercent(percent: Int): Int {
+            val coerced = percent.coerceIn(MIN_ZOOM_PERCENT, MAX_ZOOM_PERCENT)
+            return ((coerced + (ZOOM_STEP_PERCENT / 2)) / ZOOM_STEP_PERCENT) * ZOOM_STEP_PERCENT
+        }
+
         private val INTERNAL_SCHEMES = setOf(
             "http", "https", "about", "data", "blob", "file", "resource", "moz-extension", "javascript", "view-source", "jar"
         )
@@ -1557,8 +1824,12 @@ class TabManager(
 
         fun resolveInputToUrl(input: String, searchTemplate: String): String {
             val trimmed = input.trim()
-            if (trimmed.startsWith("http://") || trimmed.startsWith("https://") || trimmed.startsWith("about:")) {
-                return trimmed
+            val lower = trimmed.lowercase()
+            if (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("about:")) {
+                return if (lower.startsWith("about:")) "about:" + trimmed.substring(6).trim().lowercase() else trimmed
+            }
+            if (lower.startsWith("skink://")) {
+                return "about:" + trimmed.substring(8).trim().trimEnd('/').lowercase()
             }
             val looksLikeHost = !trimmed.contains(' ') && trimmed.contains('.')
             return if (looksLikeHost) {

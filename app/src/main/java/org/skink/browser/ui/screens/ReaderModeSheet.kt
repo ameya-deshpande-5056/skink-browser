@@ -61,7 +61,7 @@ import org.skink.browser.browser.ReaderArticle
 import org.skink.browser.ui.components.hostOf
 import org.skink.browser.ui.theme.ChromeThemeTokens
 import org.skink.browser.ui.theme.isPhoneLandscape
-import org.skink.browser.ui.theme.isTabletLayout
+import org.skink.browser.ui.theme.isDesktopTabletLayout
 
 private enum class ReaderTone(val label: String, val bg: Color, val fg: Color, val muted: Color) {
     THEME("Theme", Color.Unspecified, Color.Unspecified, Color.Unspecified),
@@ -105,7 +105,7 @@ fun ReaderModeOverlay(
                 .navigationBarsPadding()
                 .displayCutoutPadding()
         ) {
-            val isTablet = isTabletLayout(maxWidth)
+            val isTablet = isDesktopTabletLayout(maxWidth)
             val phoneLandscape = isPhoneLandscape(maxWidth)
             val horizontalPad = if (isTablet) 24.dp else 20.dp
             val readingMaxWidth = if (phoneLandscape) 640.dp else 680.dp
