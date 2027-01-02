@@ -55,9 +55,12 @@
 - **Tested:** `DownloadHttpClientsTest` (SSRF block for a loopback hostname, opt-in private access, HTTP and SOCKS proxy parsing, invalid DoH endpoint rejection, DoH option mapping); focused download and reader tests pass. **Not device-verified:** Reader view fetch through a real proxy, and live DoH resolution inside the app.
 - **Not changed:** `TabManager` still uses the old bare client for offline reading-list page save and search suggestions.
 
-## Debug ABI splits (2027-01-02)
+## Debug ABI splits & native lib compression (2027-01-02)
 - Enabled `splits.abi.isEnable = true` for all build types in `app/build.gradle.kts` (previously release-only), so debug builds honor `-PsingleAbi` and otherwise split into `arm64-v8a` / `armeabi-v7a` instead of bundling all 4 ABIs (`x86`, `x86_64`, `arm64-v8a`, `armeabi-v7a`).
-- Verified `./gradlew --no-daemon assembleDebug -PsingleAbi=arm64-v8a` (after clearing a stale incremental `compileDebugKotlin` cache for `KeystoreVault.class`): `app/build/outputs/apk/debug/app-arm64-v8a-debug.apk` is **266M** (down from 707M). Not tested: `armeabi-v7a` debug build, `testDebugUnitTest`, or device install of the split debug APK.
+- Enabled `packaging.jniLibs.useLegacyPackaging = true` in `app/build.gradle.kts` (`android:extractNativeLibs="true"`) to deflate `.so` files inside APKs, cutting download/APK size at the cost of higher on-device installed disk usage (extracted `.so` + `base.apk`).
+- Added `File(context.cacheDir, "updates").deleteRecursively()` in `InstallResultReceiver.kt` on `PackageInstaller.STATUS_SUCCESS` so downloaded update APKs are not left in app cache.
+- Verified `./gradlew --no-daemon assembleDebug -PsingleAbi=arm64-v8a`: `app/build/outputs/apk/debug/app-arm64-v8a-debug.apk` dropped **707M → 266M** (ABI split) **→ 147M** (compressed `.so`); packaged manifest confirms `android:extractNativeLibs="true"`.
+- Not tested: release APKs with `useLegacyPackaging = true`, `armeabi-v7a` debug build, `testDebugUnitTest`, self-updater cache cleanup at runtime, and on-device install/launch with `extractNativeLibs="true"`.
 
 ## Torrent persistence (2027-01-02, O-16 / DEF-44)
 - **Persisted torrents:** `DownloadStore` saves `SavedTorrentRecord` (id, info hash, name, magnet URI, save folder, download/upload limits, status, file priorities, sequential/streaming flags, added/completed times) to `torrents.json` and stores raw `.torrent` metadata per torrent. Private-tab torrents are never written.

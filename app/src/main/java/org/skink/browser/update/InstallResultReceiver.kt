@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.os.Build
 import android.widget.Toast
+import java.io.File
 
 /**
  * Handles PackageInstaller commit callbacks, launching user confirmation UI when required.
@@ -27,6 +28,7 @@ class InstallResultReceiver : BroadcastReceiver() {
                 }
             }
             PackageInstaller.STATUS_SUCCESS -> {
+                File(context.cacheDir, "updates").deleteRecursively()
                 Toast.makeText(context, "Skink updated", Toast.LENGTH_SHORT).show()
             }
             else -> {
