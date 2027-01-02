@@ -2,7 +2,7 @@
 
 ## 1. Distribution Channel
 Skink is distributed **only via GitHub Releases** ([build.yml](../.github/workflows/build.yml)):
-- `skink-browser-<version>-arm64-v8a.apk` & `skink-browser-<version>-armeabi-v7a.apk` (signed)
+- `skink-browser-<version>-arm64-v8a.apk`, `skink-browser-<version>-armeabi-v7a.apk`, `skink-browser-<version>-x86_64.apk`, & `skink-browser-<version>-universal.apk` (signed; starting after `v0.0.1`)
 - `SHA256SUMS.txt`
 - Auto-generated release notes
 - `LICENSE`, `THIRD_PARTY_LICENSES.md`, and `skink-source.tar.gz`

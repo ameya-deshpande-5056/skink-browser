@@ -72,10 +72,17 @@ class AppUpdater(
         ): Boolean = (nowMs - buildTimestampMs) > SIXTY_DAYS_MS
 
         fun selectAbiAsset(assets: List<GitHubAsset>, supportedAbis: Array<String> = Build.SUPPORTED_ABIS): GitHubAsset? {
-            val primaryAbi = supportedAbis.firstOrNull { it == "arm64-v8a" || it == "armeabi-v7a" }
-                ?: return null
+            val supported = setOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+            val primaryAbi = supportedAbis.firstOrNull { it in supported }
+            if (primaryAbi != null) {
+                val abiPattern = Regex("(^|[-_])${Regex.escape(primaryAbi)}([-.]|$)", RegexOption.IGNORE_CASE)
+                val matched = assets.firstOrNull {
+                    it.name.endsWith(".apk", ignoreCase = true) && abiPattern.containsMatchIn(it.name)
+                }
+                if (matched != null) return matched
+            }
             return assets.firstOrNull {
-                it.name.endsWith(".apk", ignoreCase = true) && it.name.contains(primaryAbi)
+                it.name.endsWith(".apk", ignoreCase = true) && it.name.contains("universal", ignoreCase = true)
             }
         }
 

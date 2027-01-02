@@ -6,7 +6,7 @@ A lightweight, low-maintenance Android browser (Kotlin + Jetpack Compose + Gecko
 **License:** MIT  
 **Package ID:** `org.skink.browser`  
 **Minimum Android:** 8.0 (API 26) · **Target:** Android 17 (API 37)  
-**ABIs:** Separate signed APKs for `arm64-v8a` and `armeabi-v7a`
+**ABIs:** Separate signed APKs for `arm64-v8a`, `armeabi-v7a`, `x86_64`, and `universal` (all 4 ABIs incl. `x86`)
 
 ---
 
@@ -26,14 +26,18 @@ A lightweight, low-maintenance Android browser (Kotlin + Jetpack Compose + Gecko
 # 1. Run unit tests
 ./gradlew testDebugUnitTest
 
-# 2. Build signed release split APKs (one ABI at a time for low-memory environments)
+# 2. Build signed release APKs (one at a time for low-memory environments)
 ./gradlew --no-daemon assembleRelease -PsingleAbi=arm64-v8a
 ./gradlew --no-daemon assembleRelease -PsingleAbi=armeabi-v7a
+./gradlew --no-daemon assembleRelease -PsingleAbi=x86_64
+./gradlew --no-daemon assembleRelease -PsingleAbi=universal
 ```
 
-APKs are output to `app/build/outputs/apk/release/`:
-- `skink-browser-0.0.1-arm64-v8a-release.apk` (packaged on GitHub Releases as `skink-browser-0.0.1-arm64-v8a.apk`)
-- `skink-browser-0.0.1-armeabi-v7a-release.apk` (packaged on GitHub Releases as `skink-browser-0.0.1-armeabi-v7a.apk`)
+APKs are output to `app/build/outputs/apk/release/` and packaged on GitHub Releases as:
+- `skink-browser-<version>-arm64-v8a.apk`
+- `skink-browser-<version>-armeabi-v7a.apk`
+- `skink-browser-<version>-x86_64.apk`
+- `skink-browser-<version>-universal.apk`
 
 ---
 

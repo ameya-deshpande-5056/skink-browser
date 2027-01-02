@@ -11,17 +11,35 @@ class AppUpdaterTest {
     @Test
     fun selectAbiAsset_picksMatchingSplitApk() {
         val assets = listOf(
-            GitHubAsset("skink-arm64-v8a-release.apk", "https://example.test/arm64.apk"),
-            GitHubAsset("skink-armeabi-v7a-release.apk", "https://example.test/arm32.apk"),
+            GitHubAsset("skink-browser-0.0.2-arm64-v8a.apk", "https://example.test/arm64.apk"),
+            GitHubAsset("skink-browser-0.0.2-armeabi-v7a.apk", "https://example.test/arm32.apk"),
+            GitHubAsset("skink-browser-0.0.2-x86_64.apk", "https://example.test/x86_64.apk"),
+            GitHubAsset("skink-browser-0.0.2-universal.apk", "https://example.test/universal.apk"),
             GitHubAsset("SHA256SUMS.txt", "https://example.test/sums.txt")
         )
         assertEquals(
-            "skink-arm64-v8a-release.apk",
+            "skink-browser-0.0.2-arm64-v8a.apk",
             AppUpdater.selectAbiAsset(assets, arrayOf("arm64-v8a", "armeabi-v7a"))?.name
         )
         assertEquals(
-            "skink-armeabi-v7a-release.apk",
+            "skink-browser-0.0.2-armeabi-v7a.apk",
             AppUpdater.selectAbiAsset(assets, arrayOf("armeabi-v7a"))?.name
+        )
+        assertEquals(
+            "skink-browser-0.0.2-x86_64.apk",
+            AppUpdater.selectAbiAsset(assets, arrayOf("x86_64"))?.name
+        )
+        assertEquals(
+            "skink-browser-0.0.2-universal.apk",
+            AppUpdater.selectAbiAsset(assets, arrayOf("x86"))?.name
+        )
+    }
+
+    @Test
+    fun selectAbiAsset_returnsNullWhenNoMatchOrUniversal() {
+        val assets = listOf(
+            GitHubAsset("skink-browser-0.0.2-arm64-v8a.apk", "https://example.test/arm64.apk"),
+            GitHubAsset("SHA256SUMS.txt", "https://example.test/sums.txt")
         )
         assertNull(AppUpdater.selectAbiAsset(assets, arrayOf("x86_64")))
     }

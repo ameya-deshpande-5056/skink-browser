@@ -83,14 +83,18 @@ android {
     val singleAbi = providers.gradleProperty("singleAbi").orNull
     splits {
         abi {
-            isEnable = true
-            reset()
-            if (singleAbi != null) {
-                include(singleAbi)
+            if (singleAbi == "universal") {
+                isEnable = false
             } else {
-                include("arm64-v8a", "armeabi-v7a")
+                isEnable = true
+                reset()
+                if (singleAbi != null) {
+                    include(singleAbi)
+                } else {
+                    include("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+                }
+                isUniversalApk = (singleAbi == null)
             }
-            isUniversalApk = false
         }
     }
 
@@ -147,6 +151,8 @@ dependencies {
     implementation(libs.libtorrent4j)
     implementation(libs.libtorrent4j.arm64)
     implementation(libs.libtorrent4j.arm)
+    implementation(libs.libtorrent4j.amd64)
+    implementation(libs.libtorrent4j.x86)
     implementation(libs.okhttp)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
