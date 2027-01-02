@@ -32,8 +32,8 @@ A lightweight, low-maintenance Android browser (Kotlin + Jetpack Compose + Gecko
 ```
 
 APKs are output to `app/build/outputs/apk/release/`:
-- `app-arm64-v8a-release.apk`
-- `app-armeabi-v7a-release.apk`
+- `skink-browser-0.0.1-arm64-v8a-release.apk` (packaged on GitHub Releases as `skink-browser-0.0.1-arm64-v8a.apk`)
+- `skink-browser-0.0.1-armeabi-v7a-release.apk` (packaged on GitHub Releases as `skink-browser-0.0.1-armeabi-v7a.apk`)
 
 ---
 
